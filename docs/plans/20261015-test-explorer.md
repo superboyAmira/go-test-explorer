@@ -316,21 +316,43 @@ Target'ы строятся из узла дерева в Task 4 по прави�
 
 Проверяется по чек-листу (объективно, каждая строка — либо найдена в кодe/тестах, либо нет):
 
-- [ ] `go test -list`-discovery показывает пакеты и их тесты (Task 1 тесты)
-- [ ] Enter запускает тест, пакет и подтест по правилам "Точечный запуск" — проверка Task 2/4
-      тестов покрывает все три случая (тест/пакет/подтест, а не прогон)
-- [ ] Вывод стримится в правую панель в реальном времени (глобальный буфер, EventOutput;
-      Task 4 тесты)
-- [ ] Цвета статусов: зелёный/красный/жёлтый/серый (styles.go, Task 4 тест на классы стилей)
-- [ ] Esc/Ctrl+C во время прогона отменяет его, Running-узлы возвращаются в NotRun
-      (Task 5 integration-тест, abort-сценарий)
-- [ ] Повторный запуск при идущем прогоне заблокирован (Task 2: Run при Running — ошибка;
-      Task 4: Update игнорирует Enter при Running)
-- [ ] Пустой модуль без тестов не ломает discovery (Task 1 тест; Task 5 проверяет UX)
-- [ ] Нет coverage и watch — в коде отсутствуют (проверка grep'ом)
-- [ ] run the full verify gate (`verify-gate.py run`) - green
-- [ ] verify edge cases: пустой модуль (Task 1/5), abort (Task 5 integration),
-      повторный запуск (Task 2/4) — каждая строка выше ссылается на место покрытия
+- [x] `go test -list`-discovery показывает пакеты и их тесты (Task 1 тесты) — evidence:
+      internal/runner/discover_test.go:TestDiscoverFixtureModule (pkgs pkg1/pkg2, test lists,
+      pkgnotests excluded) and TestDiscoverEmptyModule
+- [x] Enter запускает тест, пакет и подтест по правилам "Точечный запуск" — проверка Task 2/4
+      тестов покрывает все три случая (тест/пакет/подтест, а не прогон) — evidence:
+      internal/tui/update_test.go:TestTargetsForRules (test `^(TestWithSubtests)$`; subtest
+      `^(TestWithSubtests)$/^(a)$/^(b)$`; package union `^(TestWithSubtests|TestB)$`),
+      TestTargetsForQuoteMetaEscapes; runner side internal/runner/run_test.go:TestRunSubtestOnly,
+      TestBuildArgs
+- [x] Вывод стримится в правую панель в реальном времени (глобальный буфер, EventOutput;
+      Task 4 тесты) — evidence: internal/tui/output_test.go:TestOutputBufferAppendKeepsFollowing
+      (follow on append), TestOutputBufferPageUpFreezesFollow (window slides as lines append),
+      updates update_test.go:TestEventProcessingUpdatesTreeAndBuffer (EventOutput → out.Lines()),
+      TestRunAllAppendsEventsToBuffer
+- [x] Цвета статусов: зелёный/красный/жёлтый/серый (styles.go, Task 4 тест на классы стилей) —
+      evidence: internal/tui/styles.go (colPassed=2 green, colFailed=1 red, colRunning=3 yellow,
+      colNotRun=8 gray) + internal/tui/styles_test.go:TestStatusStyleClasses and
+      TestStatusIconClasses (added in Task 6; no prior style-class test existed — see deviation)
+- [x] Esc/Ctrl+C во время прогона отменяет его, Running-узлы возвращаются в NotRun
+      (Task 5 integration-тест, abort-сценарий) — evidence:
+      internal/tui/integration_test.go:TestIntegrationAbortResetsRunningToNotRun (after cancel,
+      no test/package left Running); update_test.go:TestEscCancelsWhenRunningNoopWhenIdle,
+      TestCtrlCQuitsWhenIdleCancelsWhenRunning; runner run_test.go:TestRunCanceledContext
+- [x] Повторный запуск при идущем прогоне заблокирован (Task 2: Run при Running — ошибка;
+      Task 4: Update игнорирует Enter при Running) — evidence: internal/runner/run_test.go:
+      TestRunWhileRunningFails; internal/tui/update_test.go:TestEnterRunsWhenIdleAndBlocksWhenRunning
+      (second Enter returns nil cmd, state stays running)
+- [x] Пустой модуль без тестов не ломает discovery (Task 1 тест; Task 5 проверяет UX) —
+      evidence: internal/runner/discover_test.go:TestDiscoverEmptyModule (nil-error, empty
+      non-nil results); pkgnotests exclusion asserted in TestDiscoverFixtureModule
+- [x] Нет coverage и watch — в коде отсутствуют (проверка grep'ом) — evidence:
+      `grep -ri "coverage\|watch" --include="*.go" internal/ cmd/` returned zero matches
+- [x] run the full verify gate (`verify-gate.py run`) - green — evidence: verify-gate.py run
+      → status pass (build/vet/test all pass), .llm/verify/last.json
+- [x] verify edge cases: пустой модуль (Task 1/5), abort (Task 5 integration),
+      повторный запуск (Task 2/4) — каждая строка выше ссылается на место покрытия — evidence:
+      each line above names the exact test/function covering it
 
 ### Task 7: Update documentation
 - [ ] update README / CLAUDE / AGENTS / project docs if needed
