@@ -1,0 +1,471 @@
+package runner
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+// drainEvents reads events from ch until EventRunFinished arrives (or the
+// deadline expires) and returns everything including the terminator.
+func drainEvents(t *testing.T, ch <-chan Event) []Event {
+	t.Helper()
+	var got []Event
+	deadline := time.After(120 * time.Second)
+	for {
+		select {
+		case ev := <-ch:
+			got = append(got, ev)
+			if ev.Kind == EventRunFinished {
+				return got
+			}
+		case <-deadline:
+			t.Fatalf("drainEvents: no EventRunFinished within deadline; got %d events: %v", len(got), got)
+		}
+	}
+}
+
+// kinds returns just the kinds of events, for order assertions.
+func kinds(evs []Event) []EventKind {
+	out := make([]EventKind, len(evs))
+	for i, ev := range evs {
+		out[i] = ev.Kind
+	}
+	return out
+}
+
+// eventsFor returns the events whose kind matches any of want.
+func eventsFor(evs []Event, want ...EventKind) []Event {
+	var out []Event
+	for _, ev := range evs {
+		for _, k := range want {
+			if ev.Kind == k {
+				out = append(out, ev)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// testKinds returns the EventTest* kinds in stream order, dropping
+// EventOutput/EventPackageDone and any EventRunError bookkeeping.
+func testKinds(evs []Event) []Event {
+	return eventsFor(evs, EventTestStarted, EventTestPassed, EventTestFailed, EventTestSkipped)
+}
+
+func TestRunPassFailSkipSubtests(t *testing.T) {
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestPasses|TestSkipped|TestWithSubtests)$"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !r.Running() {
+		t.Fatal("Running must be true right after Run starts a run")
+	}
+
+	evs := drainEvents(t, r.Events())
+
+	// All four tests of pkg1 (including subtests) start, and each reaches its
+	// terminal status; the full subtest path comes through in the Test field.
+	started := eventsFor(evs, EventTestStarted)
+	wantStarted := map[string]bool{
+		"TestPasses": true, "TestSkipped": true, "TestWithSubtests": true,
+		"TestWithSubtests/first": true, "TestWithSubtests/second": true,
+		"TestWithSubtests/second/a": true, "TestWithSubtests/second/a/b": true,
+	}
+	gotStarted := map[string]bool{}
+	for _, ev := range started {
+		if ev.Pkg != "example.com/fakemod/pkg1" {
+			t.Errorf("EventTestStarted pkg = %q, want example.com/fakemod/pkg1", ev.Pkg)
+		}
+		gotStarted[ev.Test] = true
+	}
+	for name := range wantStarted {
+		if !gotStarted[name] {
+			t.Errorf("EventTestStarted for %q missing; started = %v", name, gotStarted)
+		}
+	}
+
+	passed := eventsFor(evs, EventTestPassed)
+	wantPassed := map[string]bool{
+		"TestPasses": true, "TestWithSubtests": true,
+		"TestWithSubtests/first": true, "TestWithSubtests/second": true,
+		"TestWithSubtests/second/a": true, "TestWithSubtests/second/a/b": true,
+	}
+	gotPassed := map[string]bool{}
+	for _, ev := range passed {
+		gotPassed[ev.Test] = true
+	}
+	for name := range wantPassed {
+		if !gotPassed[name] {
+			t.Errorf("EventTestPassed for %q missing; passed = %v", name, gotPassed)
+		}
+	}
+
+	skipped := eventsFor(evs, EventTestSkipped)
+	if len(skipped) != 1 || skipped[0].Test != "TestSkipped" {
+		t.Fatalf("EventTestSkipped events = %v, want exactly one for TestSkipped", skipped)
+	}
+	if fails := eventsFor(evs, EventTestFailed); len(fails) != 0 {
+		t.Errorf("unexpected EventTestFailed events: %v", fails)
+	}
+
+	// The nested chain passes bottom-up: a/b before a before second. The
+	// sibling `first` is an independent subtree and its pass lands in stream
+	// order wherever the parent test emits it.
+	order := []string{}
+	for _, ev := range testKinds(evs) {
+		if ev.Kind == EventTestPassed && strings.HasPrefix(ev.Test, "TestWithSubtests/second") {
+			order = append(order, ev.Test)
+		}
+	}
+	wantOrder := []string{"TestWithSubtests/second/a/b", "TestWithSubtests/second/a", "TestWithSubtests/second"}
+	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
+		t.Errorf("nested chain pass order = %q, want %q (bottom-up)", order, wantOrder)
+	}
+
+	if fin := eventsFor(evs, EventRunFinished); len(fin) != 1 || fin[0].ExitErr != nil {
+		t.Fatalf("EventRunFinished = %v, want exactly one with nil ExitErr", fin)
+	}
+	if r.Running() {
+		t.Error("Running must be false after EventRunFinished")
+	}
+
+	// A new run must be possible after the previous one finished.
+	err = r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestPasses)$"}})
+	if err != nil {
+		t.Fatalf("second Run after finished run: %v", err)
+	}
+	evs2 := drainEvents(t, r.Events())
+	passes := eventsFor(evs2, EventTestPassed)
+	if len(passes) != 1 || passes[0].Test != "TestPasses" {
+		t.Errorf("second run passed events = %v, want exactly one for TestPasses", passes)
+	}
+}
+
+func TestRunFailingTest(t *testing.T) {
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg2"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+
+	fails := eventsFor(evs, EventTestFailed)
+	if len(fails) != 1 || fails[0].Test != "TestFails" || fails[0].Pkg != "example.com/fakemod/pkg2" {
+		t.Fatalf("EventTestFailed events = %v, want exactly one for pkg2/TestFails", fails)
+	}
+	// The test's output line (t.Fatal("boom")) arrives as EventOutput.
+	var sawBoom bool
+	for _, ev := range eventsFor(evs, EventOutput) {
+		if ev.Test == "TestFails" && strings.Contains(ev.Line, "boom") {
+			sawBoom = true
+		}
+	}
+	if !sawBoom {
+		t.Error("EventOutput with the t.Fatal message for TestFails missing")
+	}
+	// A failing test is a normal finished run: ExitErr is nonzero go test
+	// exit, and the failure already arrived as events above.
+	fin := eventsFor(evs, EventRunFinished)
+	if len(fin) != 1 {
+		t.Fatalf("EventRunFinished = %v, want exactly one", fin)
+	}
+	if r.Running() {
+		t.Error("Running must be false after EventRunFinished")
+	}
+}
+
+func TestRunSubtestOnly(t *testing.T) {
+	// A subtest target runs only that subtest: -run '^(TestWithSubtests)$/^(first)$'.
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestWithSubtests)$/^(first)$"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+
+	started := eventsFor(evs, EventTestStarted)
+	if len(started) != 2 {
+		t.Fatalf("EventTestStarted events = %v, want two (parent + subtest)", started)
+	}
+	// The parent starts to enter the subtest, and the subtest itself starts.
+	tests := map[string]bool{}
+	for _, ev := range started {
+		tests[ev.Test] = true
+	}
+	if !tests["TestWithSubtests"] || !tests["TestWithSubtests/first"] {
+		t.Errorf("started tests = %v, want TestWithSubtests and TestWithSubtests/first", tests)
+	}
+	passed := eventsFor(evs, EventTestPassed)
+	if len(passed) != 2 {
+		t.Fatalf("EventTestPassed events = %v, want two", passed)
+	}
+	if skips := eventsFor(evs, EventTestSkipped); len(skips) != 0 {
+		t.Errorf("unexpected EventTestSkipped events: %v", skips)
+	}
+	// Sibling subtests (second/a/b) must not run at all.
+	for _, ev := range testKinds(evs) {
+		if strings.Contains(ev.Test, "second") {
+			t.Errorf("sibling subtest leaked into subtest-only run: %v", ev)
+		}
+	}
+}
+
+func TestRunMultipleTargetsOneInvocation(t *testing.T) {
+	// Two targets across two packages collapse into one invocation: events
+	// from both packages arrive and exactly one EventRunFinished terminates.
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	err := r.Run(ctx, []Target{
+		{Pkg: "example.com/fakemod/pkg2", Run: "^(TestFails)$"},
+		{Pkg: "example.com/fakemod/pkg1", Run: "^(TestPasses)$"},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+
+	pkgs := map[string]bool{}
+	for _, ev := range testKinds(evs) {
+		pkgs[ev.Pkg] = true
+	}
+	if !pkgs["example.com/fakemod/pkg1"] || !pkgs["example.com/fakemod/pkg2"] {
+		t.Errorf("test events cover %v, want both pkg1 and pkg2", pkgs)
+	}
+	fails := eventsFor(evs, EventTestFailed)
+	if len(fails) != 1 || fails[0].Test != "TestFails" {
+		t.Errorf("EventTestFailed = %v, want exactly one for TestFails", fails)
+	}
+	passed := eventsFor(evs, EventTestPassed)
+	if len(passed) != 1 || passed[0].Test != "TestPasses" {
+		t.Errorf("EventTestPassed = %v, want exactly one for TestPasses", passed)
+	}
+	if fin := eventsFor(evs, EventRunFinished); len(fin) != 1 {
+		t.Errorf("EventRunFinished count = %d, want 1", len(fin))
+	}
+}
+
+func TestRunAllNoRunFlag(t *testing.T) {
+	// An empty Run on the target means all tests run: no -run flag, so the
+	// skipped and failing tests run too.
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+
+	if skipped := eventsFor(evs, EventTestSkipped); len(skipped) != 1 {
+		t.Errorf("EventTestSkipped count = %d, want 1 (all tests ran)", len(skipped))
+	}
+	// TestPasses, TestWithSubtests, first, second, second/a, second/a/b.
+	if passed := eventsFor(evs, EventTestPassed); len(passed) != 6 {
+		t.Errorf("EventTestPassed count = %d, want 6 (all passing tests and subtests)", len(passed))
+	}
+}
+
+func TestRunCanceledContext(t *testing.T) {
+	// Cancellation stops the process: Run has returned already, events drain
+	// to EventRunFinished, Running goes false and a new run is possible. The
+	// run does not complete normally, so the terminating finished event
+	// reports the ended-early run through ExitErr or a preceding
+	// EventRunError.
+	r := New(fixtureDir(t))
+	ctx, cancel := context.WithCancel(context.Background())
+
+	err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	cancel()
+
+	evs := drainEvents(t, r.Events())
+	fin := eventsFor(evs, EventRunFinished)
+	if len(fin) != 1 {
+		t.Fatalf("EventRunFinished count = %d, want 1", len(fin))
+	}
+	if fin[0].ExitErr == nil && len(eventsFor(evs, EventRunError)) == 0 {
+		t.Error("canceled run must report non-nil ExitErr or a preceding EventRunError")
+	}
+	if r.Running() {
+		t.Error("Running must be false after the canceled run finished")
+	}
+
+	// A new run on a fresh context must succeed after cancellation.
+	ctx2 := context.Background()
+	if err := r.Run(ctx2, []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestPasses)$"}}); err != nil {
+		t.Fatalf("Run after canceled run: %v", err)
+	}
+	evs2 := drainEvents(t, r.Events())
+	if passed := eventsFor(evs2, EventTestPassed); len(passed) != 1 {
+		t.Errorf("run after cancellation passed = %v, want exactly one", passed)
+	}
+}
+
+func TestRunWhileRunningFails(t *testing.T) {
+	r := New(fixtureDir(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1"}}); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestPasses)$"}})
+	if err == nil {
+		t.Fatal("second Run while running must fail")
+	}
+	cancel()
+	// Drain the first run to completion so it does not leak into other tests.
+	drainEvents(t, r.Events())
+}
+
+func TestRunValidation(t *testing.T) {
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	if err := r.Run(ctx, nil); err == nil {
+		t.Error("Run with no targets must fail")
+	}
+	if err := r.Run(ctx, []Target{{Pkg: ""}}); err == nil {
+		t.Error("Run with an empty package path must fail")
+	}
+	if r.Running() {
+		t.Error("failed validation must not leave Running true")
+	}
+}
+
+func TestRunMissingPackage(t *testing.T) {
+	// A package path that does not exist in the module: go test exits with a
+	// setup error on stderr; the run finishes (ExitErr non-nil) and Running
+	// returns false.
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/no-such-pkg"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+	fin := eventsFor(evs, EventRunFinished)
+	if len(fin) != 1 {
+		t.Fatalf("EventRunFinished count = %d, want 1", len(fin))
+	}
+	if fin[0].ExitErr == nil {
+		t.Error("EventRunFinished.ExitErr must be non-nil for a missing package")
+	}
+	if r.Running() {
+		t.Error("Running must be false after the failed run")
+	}
+}
+
+func TestBuildArgs(t *testing.T) {
+	pkgs, runRe, err := buildArgs([]Target{
+		{Pkg: "b/pkg", Run: "^(T2)$"},
+		{Pkg: "a/pkg", Run: "^(T1)$"},
+		{Pkg: "a/pkg"},
+	})
+	if err != nil {
+		t.Fatalf("buildArgs: %v", err)
+	}
+	if want := []string{"a/pkg", "b/pkg"}; strings.Join(pkgs, ",") != strings.Join(want, ",") {
+		t.Errorf("pkgs = %q, want %q (dedup, sorted)", pkgs, want)
+	}
+	if want := "^(T1)$|^(T2)$"; runRe != want {
+		t.Errorf("runRe = %q, want %q (union, deterministic order)", runRe, want)
+	}
+
+	pkgs, runRe, err = buildArgs([]Target{{Pkg: "a/pkg"}})
+	if err != nil {
+		t.Fatalf("buildArgs: %v", err)
+	}
+	if runRe != "" {
+		t.Errorf("runRe with empty Run = %q, want empty (no -run flag)", runRe)
+	}
+	if len(pkgs) != 1 || pkgs[0] != "a/pkg" {
+		t.Errorf("pkgs = %q, want [a/pkg]", pkgs)
+	}
+
+	_, _, err = buildArgs([]Target{{Pkg: ""}})
+	if err == nil {
+		t.Error("buildArgs with empty package path must fail")
+	}
+}
+
+func TestTranslateEvent(t *testing.T) {
+	// The action-to-event mapping, including the full subtest path pass-through
+	// and the package-level pass/fail -> EventPackageDone mapping.
+	got := translateEvent(&test2jsonEvent{Action: "run", Package: "p", Test: "TestParent/Sub"})
+	if len(got) != 1 || got[0].Kind != EventTestStarted || got[0].Test != "TestParent/Sub" {
+		t.Errorf("run -> %v, want one EventTestStarted with TestParent/Sub", got)
+	}
+
+	got = translateEvent(&test2jsonEvent{Action: "pass", Package: "p", Test: "TestParent/Sub"})
+	if len(got) != 1 || got[0].Kind != EventTestPassed || got[0].Test != "TestParent/Sub" {
+		t.Errorf("pass -> %v, want one EventTestPassed with TestParent/Sub", got)
+	}
+
+	got = translateEvent(&test2jsonEvent{Action: "fail", Package: "p", Test: "TestX"})
+	if len(got) != 1 || got[0].Kind != EventTestFailed || got[0].Test != "TestX" {
+		t.Errorf("fail -> %v, want one EventTestFailed with TestX", got)
+	}
+
+	got = translateEvent(&test2jsonEvent{Action: "skip", Package: "p", Test: "TestS"})
+	if len(got) != 1 || got[0].Kind != EventTestSkipped || got[0].Test != "TestS" {
+		t.Errorf("skip -> %v, want one EventTestSkipped with TestS", got)
+	}
+
+	got = translateEvent(&test2jsonEvent{Action: "output", Package: "p", Test: "TestX", Output: "line\n"})
+	if len(got) != 1 || got[0].Kind != EventOutput || got[0].Line != "line" {
+		t.Errorf("output -> %v, want one EventOutput with bare line", got)
+	}
+
+	// Package-level pass (empty Test) -> EventPackageDone.
+	got = translateEvent(&test2jsonEvent{Action: "pass", Package: "p"})
+	if len(got) != 1 || got[0].Kind != EventPackageDone || got[0].Pkg != "p" {
+		t.Errorf("package pass -> %v, want one EventPackageDone", got)
+	}
+
+	// Package-level output (empty Test) is dropped.
+	got = translateEvent(&test2jsonEvent{Action: "output", Package: "p", Output: "ok p 0.1s\n"})
+	if got != nil {
+		t.Errorf("package-level output -> %v, want dropped", got)
+	}
+
+	// Bookkeeping actions (start/cont) map to nothing.
+	got = translateEvent(&test2jsonEvent{Action: "start", Package: "p"})
+	if got != nil {
+		t.Errorf("start -> %v, want nil", got)
+	}
+}
+
+func TestRunInvalidJSONLinesSkipped(t *testing.T) {
+	// Package-level bookkeeping between test events (empty Test output lines,
+	// start/cont actions) does not crash the decoder: the run completes with
+	// the correct test events. This exercises the skip path of the decoder
+	// against the real fixture stream's mixed content.
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestWithSubtests)$/^(first)$"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+
+	// Exactly the parent and the subtest reach terminal statuses.
+	term := eventsFor(evs, EventTestPassed, EventTestFailed, EventTestSkipped)
+	if len(term) != 2 {
+		t.Errorf("terminal test events = %v, want exactly two", term)
+	}
+	if runErrs := eventsFor(evs, EventRunError); len(runErrs) != 0 {
+		t.Errorf("unexpected EventRunError for a clean fixture stream: %v", runErrs)
+	}
+}

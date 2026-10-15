@@ -4,7 +4,49 @@
 // typed events) for the TUI layer.
 package runner
 
-import "context"
+import (
+	"context"
+	"sync"
+)
+
+// Runner executes go test in workDir and streams typed Events. It is safe
+// for concurrent use of Run/Events/Running from multiple goroutines.
+type Runner struct {
+	workDir string
+
+	mu      sync.Mutex
+	running bool
+
+	events chan Event
+	wg     sync.WaitGroup
+}
+
+// New returns a Runner that executes go test in workDir. workDir is the root
+// of the module under test (may be relative). The events channel is created
+// here; Discover and Run share it.
+func New(workDir string) *Runner {
+	return &Runner{
+		workDir: workDir,
+		events:  make(chan Event, eventBufferSize),
+	}
+}
+
+// Events returns the channel that receives Events from the latest run. It is
+// buffered (256); a slow consumer may observe the reader goroutine blocking
+// once the buffer fills. The channel is shared between runs and never closed.
+func (r *Runner) Events() <-chan Event {
+	return r.events
+}
+
+// Running reports whether a run started by Run is currently in progress. It
+// returns false again after the terminating EventRunFinished has been sent
+// (and, for a full run, once the reader goroutine has finished), so a new Run
+// becomes possible.
+func (r *Runner) Running() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
+}
 
 // Discover runs `go test -list '.*' ./...` in dir and returns the sorted list
 // of package import paths that have tests, plus a map from each package path
@@ -12,6 +54,26 @@ import "context"
 //
 // Packages without test files are omitted from both the list and the map.
 // A module with no tests at all is not an error: it yields empty results.
+func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, err error) {
+	if dir == "" {
+		dir = r.workDir
+	}
+	return discover(ctx, dir)
+}
+
+// waitAndFinish marks the run as finished, waits for the reader goroutine and
+// sends the terminating EventRunFinished with exitErr. It is the single exit
+// point of run; after it returns, Running() is false and a new Run is allowed.
+func (r *Runner) waitAndFinish(exitErr error) {
+	r.wg.Wait()
+	r.mu.Lock()
+	r.running = false
+	r.mu.Unlock()
+	r.events <- Event{Kind: EventRunFinished, ExitErr: exitErr}
+}
+
+// Discover package-level wrapper kept for the plan's Task 1 signature; the
+// method on *Runner is the primary entry point and resolves dir explicitly.
 func Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, err error) {
 	return discover(ctx, dir)
 }

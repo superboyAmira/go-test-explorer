@@ -215,17 +215,17 @@ Target'ы строятся из узла дерева в Task 4 по прави�
 - Create: `internal/runner/runner.go`, `internal/runner/discover.go`
 - Create: `internal/runner/discover_test.go`, `internal/runner/testdata/` (фикстурный модуль)
 
-- [ ] `go mod tidy` после добавления bubbletea/lipgloss; `main.go` выводит версию и выходит
+- [x] `go mod tidy` после добавления bubbletea/lipgloss; `main.go` выводит версию и выходит
       (заглушка, чтобы пакет собирался)
-- [ ] `Discover(ctx, dir)`: запускает `go test -list '.*' ./...` в dir; парсит построчно stdout;
+- [x] `Discover(ctx, dir)`: запускает `go test -list '.*' ./...` в dir; парсит построчно stdout;
       возвращает отсортированный список пакетов и map pkg → []test names
-- [ ] Обработка ошибок: nonzero exit (нет тестов — не ошибка), stderr в error
-- [ ] Тесты: фикстурный модуль в `internal/runner/testdata/fakemod/` (go.mod + проходящий тест,
+- [x] Обработка ошибок: nonzero exit (нет тестов — не ошибка), stderr в error
+- [x] Тесты: фикстурный модуль в `internal/runner/testdata/fakemod/` (go.mod + проходящий тест,
       падающий тест, скипнутый тест, тест с t.Run-подтестами, в т.ч. вложенными a/b);
       Discover на нём: правильные имена пакетов и списки тестов; пустой модуль без тестов не
       считается ошибкой; ошибка при несуществующей директории. Фикстуры резолвятся
       относительно директории тест-файла (единая конвенция для всех задач).
-- [ ] run the task's tests - must pass before next task
+- [x] run the task's tests - must pass before next task
 
 ### Task 2: runner: execution с JSON-событиями и отменой
 
@@ -235,22 +235,22 @@ Target'ы строятся из узла дерева в Task 4 по прави�
 - Create: `internal/runner/run_test.go`
 - Modify: `internal/runner/runner.go` (конструктор, канал событий, Running())
 
-- [ ] Типы Event/EventKind, Target; канал событий (буферизованный, 256)
-- [ ] `Run(ctx, targets)`: собирает из targets единый -run regexp (union всех Run через `|`,
+- [x] Типы Event/EventKind, Target; канал событий (буферизованный, 256)
+- [x] `Run(ctx, targets)`: собирает из targets единый -run regexp (union всех Run через `|`,
       каждый Run уже в форме `^...$`; пустой Run = без -run) и dedup-sorted список пакетов;
       exec `go test -json -run <re> <pkgs...>` с `Setpgid`; reader-горутина декодирует
       json.Decoder поток test2json событий (Action: run/pass/fail/skip/output, Test, Package,
       Output) и транслирует в Event; по завершении шлёт EventRunFinished
-- [ ] Отмена: cancel контекста убивает process group; файлы с build-тегами:
+- [x] Отмена: cancel контекста убивает process group; файлы с build-тегами:
       `internal/runner/kill_unix.go` (Setpgid + syscall.KILL(-pgid)) и
       `internal/runner/kill_windows.go` (Process.Kill)
-- [ ] Некорректный JSON в потоке — пропуск строки, не падение; ошибки декодера — EventRunError
-- [ ] Тесты: запуск на фикстурном модуле — порядок/содержимое событий для проходящего,
+- [x] Некорректный JSON в потоке — пропуск строки, не падение; ошибки декодера — EventRunError
+- [x] Тесты: запуск на фикстурном модуле — порядок/содержимое событий для проходящего,
       падающего, скипнутого теста и подтестов; отмена контекста останавливает процесс
       (Run возвращает, приходит EventRunFinished); Run при уже идущем прогоне — ошибка.
       Фикстуры резолвятся относительно директории тест-файла (единая конвенция для всех
       задач: путь от файла теста к `testdata/fakemod`, не от cwd).
-- [ ] run the task's tests - must pass before next task
+- [x] run the task's tests - must pass before next task
 
 ### Task 3: tree: модель дерева
 
