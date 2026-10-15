@@ -258,18 +258,18 @@ Target'ы строятся из узла дерева в Task 4 по прави�
 - Create: `internal/tree/tree.go`
 - Create: `internal/tree/tree_test.go`
 
-- [ ] Типы Status, NodeKind, Node, Tree; SetPackages строит корневые узлы пакетов с детьми-тестами
-- [ ] InsertSubtest(pkg, parentFullName, name): создаёт цепочку промежуточных узлов по `/`
+- [x] Типы Status, NodeKind, Node, Tree; SetPackages строит корневые узлы пакетов с детьми-тестами
+- [x] InsertSubtest(pkg, parentFullName, name): создаёт цепочку промежуточных узлов по `/`
       в имени; идемпотентна
-- [ ] SetStatus по ID: ставит статус ТОЛЬКО узлу с точным ID; никакой пропагации на потомков
+- [x] SetStatus по ID: ставит статус ТОЛЬКО узлу с точным ID; никакой пропагации на потомков
       (см. "Статусы узлов"); статус пакета не хранится, а вычисляется helper'ом StatusOf
       (Failed > Running > Passed/терминальные > NotRun по детям)
-- [ ] VisibleNodes (с учётом Expanded), MoveCursor (пропуск пустого списка), ToggleExpand,
+- [x] VisibleNodes (с учётом Expanded), MoveCursor (пропуск пустого списка), ToggleExpand,
       Find, ResetToNotRun (возвращает в NotRun только узлы в статусе Running — для отменённого
       прогона), CountByStatus (только тестовые узлы)
-- [ ] Тесты: построение из SetPackages; вставка вложенных подтестов (a/b/c); expand/collapse
+- [x] Тесты: построение из SetPackages; вставка вложенных подтестов (a/b/c); expand/collapse
       влияет на VisibleNodes; курсор на границах; ResetToNotRun возвращает все статусы
-- [ ] run the task's tests - must pass before next task
+- [x] run the task's tests - must pass before next task
 
 ### Task 4: tui: модель, update, view
 
