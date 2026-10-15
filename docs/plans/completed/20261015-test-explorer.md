@@ -355,9 +355,9 @@ Target'ы строятся из узла дерева в Task 4 по прави�
       each line above names the exact test/function covering it
 
 ### Task 7: Update documentation
-- [ ] update README / CLAUDE / AGENTS / project docs if needed
-- [ ] verify `.llm/manifest.json` matches the final layout (update only on deviation)
-- [ ] move this plan to `docs/plans/completed/` (create the directory) when execution finishes
+- [x] update README / CLAUDE / AGENTS / project docs if needed
+- [x] verify `.llm/manifest.json` matches the final layout (update only on deviation)
+- [x] move this plan to `docs/plans/completed/` (create the directory) when execution finishes
 
 ## Documentation
 - Brainstorm/planning dialogue captured under `docs/agentic/20261015-test-explorer/`
