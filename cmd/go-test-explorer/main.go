@@ -4,6 +4,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 
@@ -17,17 +18,31 @@ import (
 const version = "0.0.1-dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Printf("go-test-explorer %s\n", version)
-		return
+	// --version is handled before flag.Parse so it reports the version without
+	// requiring a module or the rest of the flags to be valid.
+	for _, a := range os.Args[1:] {
+		if a == "--version" {
+			fmt.Printf("go-test-explorer %s\n", version)
+			return
+		}
 	}
 
-	wd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "go-test-explorer: resolve working directory: %v\n", err)
-		os.Exit(1)
+	dir := flag.String("dir", "", "root of the module under test (default: current working directory)")
+	flag.Parse()
+
+	wd := *dir
+	if wd == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "go-test-explorer: resolve working directory: %v\n", err)
+			os.Exit(1)
+		}
+		wd = cwd
 	}
 
+	// The runner executes both discovery and test runs in wd. Discovery runs
+	// inside the TUI's Init command (not here), so a discovery failure is
+	// surfaced in the status bar rather than aborting the program.
 	r := runner.New(wd)
 	p := tea.NewProgram(tui.New(r))
 	if _, err := p.Run(); err != nil {

@@ -1,22 +1,128 @@
 # go-test-explorer
 
-Interactive TUI Test Explorer for Go, inspired by the VS Code Go extension's Testing view.
-Built with bubbletea + lipgloss.
+An interactive terminal UI Test Explorer for Go, inspired by the Testing view of
+the VS Code Go extension. It discovers the tests of a Go module, shows them in a
+hierarchical tree, lets you run a single test, a package, a subtest or the whole
+module, and streams the output live into a right-hand pane.
+
+Built with [bubbletea](https://github.com/charmbracelet/bubbletea) and
+[lipgloss](https://github.com/charmbracelet/lipgloss) on top of the Go standard
+library. No other direct dependencies.
 
 ## Status
 
-Greenfield project (started 2026-10-15). See `docs/agentic/` for session notes.
+MVP. Discovery, the test tree, targeted runs, live output streaming, status
+colors and run cancellation are implemented. See the limitations section for
+what is not yet included.
 
-## Where to look
+## Installation
 
-- `cmd/go-test-explorer/` - main entrypoint
+### From source
+
+Requires Go 1.22 or newer.
+
+```sh
+go install gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/cmd/go-test-explorer@latest
+```
+
+### Build locally
+
+```sh
+git clone gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer
+cd go-test-explorer
+go build -o go-test-explorer ./cmd/go-test-explorer
+```
+
+## Usage
+
+Run the tool from the root of any Go module (the directory containing
+`go.mod`). `go build`, `go vet` and `go test` must be on your `PATH`.
+
+```sh
+go-test-explorer           # discover and explore the module in the current directory
+go-test-explorer -dir ./mod # explore the module rooted at ./mod
+go-test-explorer --version  # print the version and exit
+```
+
+On launch the tool runs `go test -list '.*' ./...` and fills the left pane with
+the package/test tree. Packages without test files are omitted. The first
+package is selected.
+
+- Press `enter` on a node to run it: a single test, one subtest (including a
+  nested `a/b` chain), all tests in a package, or the whole module (on the
+  root). Output streams into the right pane in real time.
+- While a run is in progress `r` and `enter` are ignored; press `esc` or
+  `ctrl+c` to cancel it.
+
+### Layout
+
+```
++---------------------------+-----------------------------------+
+| tree (left pane)          | output (right pane)               |
+| > example.com/fakemod/pkg1| === RUN   TestWithSubtests        |
+|   P TestPasses            | === RUN   TestWithSubtests/first  |
+|   F TestFails             | --- PASS: TestWithSubtests/first  |
+|   S TestSkipped           | ...                               |
+|   R TestWithSubtests      |                                   |
++---------------------------+-----------------------------------+
+ IDLE  passed 6 . failed 1 . skipped 1   <-/k move  <-/->/space expand  enter run  tab focus  r all  esc cancels  ctrl+c cancel/quit
+```
+
+The left pane shows the tree with an expand arrow (`>` collapsed, `v` expanded)
+and a one-character status icon; the right pane shows the output of the current
+(or most recent) run; the bottom line is the status bar with the run state and
+pass/fail/skip counts.
+
+### Status icons
+
+| Icon | Status    | Color |
+|------|-----------|-------|
+| P    | Passed    | green |
+| F    | Failed    | red   |
+| R    | Running   | yellow|
+| S    | Skipped   |       |
+|      | Not run   | dim gray |
+
+A package's icon is derived from its tests: Failed if any test failed, else
+Running if any is in flight, else Passed when every test has a terminal status,
+else Not run.
+
+### Keybindings
+
+| Key                 | Action                                            |
+|---------------------|---------------------------------------------------|
+| `↑` / `k`           | Move the selection up                             |
+| `↓` / `j`           | Move the selection down                           |
+| `←` / `→` / `space` | Expand / collapse the selected node               |
+| `enter`             | Run the selected test, subtest, package or all    |
+| `tab`               | Toggle focus between the tree and output panes    |
+| `r`                 | Run the whole module                              |
+| `pgup` / `pgdown`   | Scroll the output pane                            |
+| `esc`               | Cancel the running test; no-op when idle          |
+| `ctrl+c`            | Cancel the running test, or quit when idle        |
+
+## Developing
+
+```sh
+go build ./...   # build all packages
+go vet ./...     # vet
+go test ./...    # unit and integration tests
+```
+
+- `cmd/go-test-explorer/` - main entrypoint: flags, program startup
 - `internal/tui/` - bubbletea model/update/view
-- `internal/runner/` - test discovery + execution service
+- `internal/runner/` - test discovery (`go test -list`) and execution
+  (`go test -json`) service
 - `internal/tree/` - hierarchical test tree
 
-## Commands
+## MVP limitations
 
-- `go build ./...` - build
-- `go vet ./...` - vet
-- `go test ./...` - unit tests
-- `.llm/verify.json` - the verify-gate config (build/vet/test)
+- No coverage (no `go test -cover` integration, no coverage percentage display).
+- No watch mode (the tree does not refresh automatically as tests change;
+  restart the tool to re-discover).
+- Subtests appear in the tree dynamically as they start, and a subtest can be
+  run on its own; deeper intermediate parent nodes of a nested chain are shown
+  as ordinary test nodes.
+- The output pane shows a single global buffer for the current/most recent run,
+  not a per-node buffer (there is no per-test output history).
+- Package-level output is dropped; the right pane shows test output only.
