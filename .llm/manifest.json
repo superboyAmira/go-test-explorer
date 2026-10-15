@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "generated": "2026-10-15",
+  "module": "gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer",
+  "documents": [
+    {
+      "id": "readme",
+      "path": "README.md",
+      "title": "go-test-explorer",
+      "summary": "Interactive TUI test explorer for Go: bubbletea split view with test tree, live output, targeted runs.",
+      "tags": ["docs", "entry"],
+      "related": ["cmd"]
+    },
+    {
+      "id": "cmd",
+      "path": "cmd/go-test-explorer/",
+      "title": "CLI entrypoint",
+      "summary": "main.go: flag parsing (target directory), bubbletea program start.",
+      "tags": ["cmd", "entrypoint"],
+      "related": ["internal"]
+    },
+    {
+      "id": "internal-tui",
+      "path": "internal/tui/",
+      "title": "TUI layer",
+      "summary": "Bubbletea model/update/view: tree pane, output pane, status bar, keybindings.",
+      "tags": ["tui", "bubbletea", "lipgloss"],
+      "related": ["internal-runner"]
+    },
+    {
+      "id": "internal-runner",
+      "path": "internal/runner/",
+      "title": "Test runner service",
+      "summary": "Discovery (go test -list), execution (go test -run), JSON event decoding, context cancellation.",
+      "tags": ["runner", "exec", "discovery"],
+      "related": ["internal-tree"]
+    },
+    {
+      "id": "internal-tree",
+      "path": "internal/tree/",
+      "title": "Test tree model",
+      "summary": "Hierarchical package/test/subtest tree with statuses, expand/collapse, cursor logic.",
+      "tags": ["tree", "model"],
+      "related": ["internal-tui"]
+    }
+  ]
+}

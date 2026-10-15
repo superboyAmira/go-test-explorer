@@ -1,0 +1,11 @@
+# Local agent state, never shared
+.llm/telemetry/
+.llm/verify/
+.llm/loop-state.json
+.llm/loop-state.*.json
+
+# Go
+*.exe
+*.test
+*.out
+dist/
