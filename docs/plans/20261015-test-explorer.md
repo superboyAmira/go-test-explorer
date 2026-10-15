@@ -279,24 +279,24 @@ Target'ы строятся из узла дерева в Task 4 по прави�
 - Create: `internal/tui/update_test.go`, `internal/tui/output_test.go`
 - Modify: `cmd/go-test-explorer/main.go` (реальный запуск tea.NewProgram)
 
-- [ ] output.Buffer: Append(line), View(width,height) с окном, follow-флаг, PageUp/PageDown,
+- [x] output.Buffer: Append(line), View(width,height) с окном, follow-флаг, PageUp/PageDown,
       auto-follow возврат при прокрутке до низа; тесты на окно и follow
-- [ ] Model: инициализация с runner; Init → discovery cmd; Update обрабатывает: WindowSize,
+- [x] Model: инициализация с runner; Init → discovery cmd; Update обрабатывает: WindowSize,
       ключи (up/down/j/k, left/right/space, enter, esc, ctrl+c, pgup/pgdn, tab — фокус панелей,
       r — run all), события runner'а (через waitForActivity cmd-паттерн)
-- [ ] Enter: сбор targets из узла по правилам "Точечный запуск" (тест → `^(Name)$`; подтест →
+- [x] Enter: сбор targets из узла по правилам "Точечный запуск" (тест → `^(Name)$`; подтест →
       сегменты `^(TestX)$/^(a)$/^(b)$` c QuoteMeta; пакет → union верхнеуровневых имён;
       корень/всё → `./...` с пустым Run); блокировка повторного запуска при Running
-- [ ] Отображение: левая панель — VisibleNodes, иконка статуса и цвет (styles.go: зелёный/
+- [x] Отображение: левая панель — VisibleNodes, иконка статуса и цвет (styles.go: зелёный/
       красный/жёлтый/серый), статус пакета через Tree.StatusOf, отступы по глубине,
       expand-стрелки; правая панель — окно ЕДИНОГО глобального буфера прогона (Append на
       каждый EventOutput; очистка при старте нового прогона); статус-бар — состояние
       (Idle/Running/Passed N/Failed N из CountByStatus) и кейбинды
-- [ ] Abort: esc/ctrl+c при Running → cancel → по EventRunFinished незавершённые Running узлы
+- [x] Abort: esc/ctrl+c при Running → cancel → по EventRunFinished незавершённые Running узлы
       → NotRun
-- [ ] Тесты: update-логика (навигация, toggle, запуск при Idle/блокировка при Running,
+- [x] Тесты: update-логика (навигация, toggle, запуск при Idle/блокировка при Running,
       обработка событий меняет статусы дерева), output view
-- [ ] run the task's tests - must pass before next task
+- [x] run the task's tests - must pass before next task
 
 ### Task 5: Сборка всего, интеграционная проверка, README
 
