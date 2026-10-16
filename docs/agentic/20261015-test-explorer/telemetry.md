@@ -174,3 +174,19 @@
 - cost_notes: 1 iteration; X1 (build-failed package silent) caught by adversarial review and fixed with streamState; X2-X4 dead code / buffer-reset / focus-gate minors fixed. First launch hit API 403 + classifier rate-limit, relaunched after transient.
 - artifacts: green gate; commit 6acb731
 - next: Step 8 · Critical review
+
+### Stage report — Step 8 · Critical Review
+- status: done
+- model_parent: llm-medium
+- models_subagents: ['claude-opus-5-5']
+- agents_used: ['agentic-loop-quality x1 (1,886 tok)', 'agentic-loop-implementation x1 (1,723 tok)', 'agentic-loop-fixer x1 (7,770 tok)']
+- tools: Bash x9 / Agent x3
+- files_touched: 5 (internal/runner/{run,runner}.go and run_test.go, go.mod, progress.md)
+- tokens: parent in 0 / out 6,348 over 15 message(s); subagents in 0 / out 11,379 over 3 agent(s); total 17,727
+- context: n/a (no parent messages in window)
+- wall_time: 10m 1s
+- gate: pass (last run fingerprint 22f12d9fddbc5c66; 2 run(s), 0 red); check green at close
+- findings: total 4 / accepted 3 / rejected 1 (critical-quality 2/3, critical-implementation 1/1)
+- cost_notes: 1 pass; C1/C3 (terminator can drop on full buffer, wedging the TUI) fixed with a blocking waitAndFinish send; C1-go.mod (x/ansi direct dep) tidied to indirect; C2 rejected with plan reference (InsertTest creates the package node by contract, terminal status always delivered)
+- artifacts: green gate; commit fdcf1df
+- next: Step 9 · Docs & PR
