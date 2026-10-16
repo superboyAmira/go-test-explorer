@@ -44,7 +44,7 @@ func main() {
 	// inside the TUI's Init command (not here), so a discovery failure is
 	// surfaced in the status bar rather than aborting the program.
 	r := runner.New(wd)
-	p := tea.NewProgram(tui.New(r))
+	p := tea.NewProgram(tui.New(r), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "go-test-explorer: %v\n", err)
 		os.Exit(1)

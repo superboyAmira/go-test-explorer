@@ -94,13 +94,14 @@ else Not run.
 
 | Key                 | Action                                            |
 |---------------------|---------------------------------------------------|
-| `↑` / `k`           | Move the selection up                             |
-| `↓` / `j`           | Move the selection down                           |
+| `↑` / `k`           | Move the selection up (tree pane); scroll the output up one line (output pane) |
+| `↓` / `j`           | Move the selection down (tree pane); scroll the output down one line (output pane) |
 | `←` / `→` / `space` | Expand / collapse the selected node               |
 | `enter`             | Run the selected test, subtest or package; ignored while a run is in progress |
 | `tab`               | Toggle focus between the tree and output panes    |
 | `r`                 | Run the whole module                              |
-| `pgup` / `pgdown`   | Scroll the output pane                            |
+| `pgup` / `pgdown`   | Scroll the output pane by a page; `↑`/`↓` scroll a line while the output pane is focused |
+| `mouse wheel`       | Scroll the output pane (one line per notch) from either pane |
 | `esc`               | Cancel the running test; no-op when idle          |
 | `ctrl+c`            | Cancel the running test, or quit when idle        |
 

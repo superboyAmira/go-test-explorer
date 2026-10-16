@@ -47,12 +47,34 @@ func (b *outputBuffer) Reset() {
 	b.scroll = 0
 }
 
+// ScrollUp scrolls the window up by n lines and leaves follow mode. It is the
+// per-line analog of PageUp, driven by the mouse wheel / arrow keys in the
+// output pane.
+func (b *outputBuffer) ScrollUp(n int) {
+	if n <= 0 {
+		return
+	}
+	b.scroll += n
+	b.follow = false
+}
+
+// ScrollDown scrolls the window down by n lines. Reaching the bottom resumes
+// follow mode, matching PageDown.
+func (b *outputBuffer) ScrollDown(n int) {
+	if n <= 0 {
+		return
+	}
+	b.scroll -= n
+	if b.scroll <= 0 {
+		b.scroll = 0
+		b.follow = true
+	}
+}
+
 // PageUp scrolls the window up by one page (with one line of overlap) and
 // leaves follow mode.
 func (b *outputBuffer) PageUp() {
-	page := b.pageSize()
-	b.scroll += page
-	b.follow = false
+	b.ScrollUp(b.pageSize())
 }
 
 // PageDown scrolls the window down by one page (with one line of overlap). If

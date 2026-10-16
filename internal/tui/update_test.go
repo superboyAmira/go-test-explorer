@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -728,5 +729,129 @@ func TestViewTruncatesTreeRowsToPaneWidth(t *testing.T) {
 		if len(left) > 10 {
 			t.Fatalf("row %d left pane = %d bytes, want <= 10", i, len(left))
 		}
+	}
+}
+
+// TestArrowsOnOutputPaneScrollTheBuffer: when the output pane is focused,
+// up/down arrow keys scroll the output scrollback line by line, matching the
+// wheel, instead of moving the tree cursor. In the tree pane they keep
+// navigating the cursor (pinned by TestNavigationMovesCursor).
+func TestArrowsOnOutputPaneScrollTheBuffer(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	for i := 0; i < 10; i++ {
+		m.out.Append("L" + strconv.Itoa(i))
+	}
+	m.width, m.height = 60, 10
+	m.out.View(30, 4) // record window height 4
+
+	m.focus = paneOutput
+	cursorBefore := m.tree.Cursor
+
+	// Up leaves follow mode, scroll=1.
+	_, cmd := m.Update(key(tea.KeyUp))
+	if cmd != nil {
+		t.Fatalf("Up returned command %v, want nil", cmd)
+	}
+	if m.tree.Cursor != cursorBefore {
+		t.Fatal("Up on the output pane must not move the tree cursor")
+	}
+	if m.out.follow {
+		t.Fatal("Up on the output pane must leave follow mode")
+	}
+	// Scroll 1 up from the bottom: first visible = 10-4-1 = 5 -> L5..L8.
+	got := trimRows(m.out.View(30, 4))
+	want := []string{"L5", "L6", "L7", "L8"}
+	assertStrings(t, got, want)
+
+	// A second Up scrolls further up (scroll 1 -> 2): first visible = 10-4-2 = 4.
+	m.Update(key(tea.KeyUp))
+	got = trimRows(m.out.View(30, 4))
+	assertStrings(t, got, []string{"L4", "L5", "L6", "L7"})
+
+	// A Down part-way back (scroll 2 -> 1) is still not at the bottom, so
+	// follow does not resume: first visible = 10-4-1 = 5.
+	m.Update(key(tea.KeyDown))
+	if m.out.follow {
+		t.Fatal("Down must not resume follow before the bottom")
+	}
+	got = trimRows(m.out.View(30, 4))
+	assertStrings(t, got, []string{"L5", "L6", "L7", "L8"})
+
+	// The final Down reaches the bottom (scroll 1 -> 0) and resumes follow.
+	m.Update(key(tea.KeyDown))
+	if !m.out.follow {
+		t.Fatal("Down must resume follow at the bottom")
+	}
+	got = trimRows(m.out.View(30, 4))
+	assertStrings(t, got, []string{"L6", "L7", "L8", "L9"})
+}
+
+// TestMouseWheelScrollsOutput: the wheel scrolls the output scrollback
+// independently of pane focus, one line per notch; other mouse events (motion,
+// clicks) are ignored. The wheel only acts on the output surface (the tree is
+// keyboard-navigated), so focus is unchanged.
+func TestMouseWheelScrollsOutput(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	for i := 0; i < 10; i++ {
+		m.out.Append("L" + strconv.Itoa(i))
+	}
+	m.width, m.height = 60, 10
+	m.out.View(30, 4)
+
+	// Keep the tree focused to prove the wheel scrolls output regardless.
+	m.focus = paneTree
+	beforeFocus := m.focus
+	cursorBefore := m.tree.Cursor
+
+	_, cmd := m.Update(tea.MouseMsg{Type: tea.MouseWheelUp})
+	if cmd != nil {
+		t.Fatalf("wheel up returned command %v, want nil", cmd)
+	}
+	if m.focus != beforeFocus {
+		t.Fatalf("focus changed on wheel, want %v", beforeFocus)
+	}
+	if m.tree.Cursor != cursorBefore {
+		t.Fatal("wheel must not move the tree cursor")
+	}
+	if m.out.follow {
+		t.Fatal("wheel up must leave follow mode")
+	}
+	got := trimRows(m.out.View(30, 4))
+	assertStrings(t, got, []string{"L5", "L6", "L7", "L8"})
+
+	// Wheel down returns to the bottom and resumes follow.
+	m.Update(tea.MouseMsg{Type: tea.MouseWheelDown})
+	m.Update(tea.MouseMsg{Type: tea.MouseWheelDown})
+	m.Update(tea.MouseMsg{Type: tea.MouseWheelDown})
+	m.Update(tea.MouseMsg{Type: tea.MouseWheelDown})
+	if !m.out.follow {
+		t.Fatal("wheel down must resume follow at the bottom")
+	}
+	got = trimRows(m.out.View(30, 4))
+	assertStrings(t, got, []string{"L6", "L7", "L8", "L9"})
+}
+
+// TestMouseNonWheelEventsAreIgnored: motion and click events must not scroll the
+// output or change any state (the MVP ignores everything but the wheel).
+func TestMouseNonWheelEventsAreIgnored(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.out.Append("L0")
+	m.out.View(30, 2)
+	beforeFollow := m.out.follow
+	beforeScroll := m.out.scroll
+
+	for _, ev := range []tea.MouseEvent{
+		{Type: tea.MouseMotion},     // no button held
+		{Type: tea.MouseLeft},      // click
+		{Type: tea.MouseWheelLeft}, // horizontal wheel
+		{Type: tea.MouseWheelRight},
+	} {
+		m.Update(tea.MouseMsg(ev))
+	}
+	if m.out.follow != beforeFollow || m.out.scroll != beforeScroll {
+		t.Fatalf("non-wheel mouse event changed scroll state: follow=%v scroll=%d", m.out.follow, m.out.scroll)
+	}
+	if m.tree.Cursor == nil {
+		t.Fatal("tree cursor missing")
 	}
 }

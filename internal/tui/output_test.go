@@ -92,6 +92,74 @@ func TestOutputBufferPageDownResumesFollowAtBottom(t *testing.T) {
 	assertStrings(t, got, []string{"L6", "L7", "L8", "L9"})
 }
 
+func TestOutputBufferScrollUpLeavesFollow(t *testing.T) {
+	b := newOutputBuffer()
+	for i := 0; i < 10; i++ {
+		b.Append("L" + strconv.Itoa(i))
+	}
+	b.View(20, 4) // record window height 4
+
+	b.ScrollUp(2)
+	if b.follow {
+		t.Fatal("follow must be false after ScrollUp")
+	}
+	// Scroll 2 up from the bottom: first visible = 10-4-2 = 4 -> L4..L7.
+	got := trimRows(b.View(20, 4))
+	assertStrings(t, got, []string{"L4", "L5", "L6", "L7"})
+}
+
+func TestOutputBufferScrollDownResumesFollowAtBottom(t *testing.T) {
+	b := newOutputBuffer()
+	for i := 0; i < 10; i++ {
+		b.Append("L" + strconv.Itoa(i))
+	}
+	b.View(20, 4)
+
+	b.ScrollUp(5) // scroll=5, follow=false
+	b.ScrollDown(4)
+	if b.follow {
+		t.Fatal("follow must still be false mid-way back to the bottom")
+	}
+	got := trimRows(b.View(20, 4))
+	assertStrings(t, got, []string{"L5", "L6", "L7", "L8"})
+
+	// One more line down reaches the bottom and resumes follow.
+	b.ScrollDown(1)
+	if !b.follow {
+		t.Fatal("follow must be true when ScrollDown reaches the bottom")
+	}
+	got = trimRows(b.View(20, 4))
+	assertStrings(t, got, []string{"L6", "L7", "L8", "L9"})
+}
+
+func TestOutputBufferScrollDownOnEmptyIsNoop(t *testing.T) {
+	b := newOutputBuffer()
+	b.View(20, 2)
+	b.ScrollDown(1) // already at the bottom, follow stays
+	if !b.follow {
+		t.Fatal("ScrollDown on a following buffer must not leave follow mode")
+	}
+	if b.scroll != 0 {
+		t.Fatalf("scroll = %d, want 0", b.scroll)
+	}
+}
+
+func TestOutputBufferScrollNonPositiveIsNoop(t *testing.T) {
+	b := newOutputBuffer()
+	for i := 0; i < 10; i++ {
+		b.Append("L" + strconv.Itoa(i))
+	}
+	b.View(20, 4)
+	b.follow = false // manually scrolled state
+	b.ScrollUp(0)
+	b.ScrollDown(0)
+	b.ScrollUp(-3)
+	b.ScrollDown(-3)
+	if b.follow || b.scroll != 0 {
+		t.Fatalf("non-positive scrolls must be no-ops: follow=%v scroll=%d", b.follow, b.scroll)
+	}
+}
+
 func TestOutputBufferPageUpClampsToTop(t *testing.T) {
 	b := newOutputBuffer()
 	for i := 0; i < 5; i++ {

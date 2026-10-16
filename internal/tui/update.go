@@ -53,6 +53,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.updateKey(msg)
 
+	case tea.MouseMsg:
+		// The mouse wheel scrolls the output pane's scrollback by one line per
+		// notch, regardless of which pane is focused: the output pane is the
+		// scrollable surface in a split view, and the tree is navigated by the
+		// keyboard (arrows/j/k). Mouse motion and click events are ignored.
+		switch msg.Type {
+		case tea.MouseWheelUp:
+			m.out.ScrollUp(1)
+		case tea.MouseWheelDown:
+			m.out.ScrollDown(1)
+		}
+		return m, nil
+
 	case discoveryMsg:
 		return m.updateDiscovery(msg)
 
@@ -117,10 +130,14 @@ func (m *Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case keyUp:
 		if m.focus == paneTree {
 			m.tree.MoveCursor(-1)
+		} else {
+			m.out.ScrollUp(1)
 		}
 	case keyDown:
 		if m.focus == paneTree {
 			m.tree.MoveCursor(1)
+		} else {
+			m.out.ScrollDown(1)
 		}
 	case keyToggleExpand:
 		if m.focus == paneTree {
