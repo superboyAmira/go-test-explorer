@@ -36,6 +36,13 @@ type Model struct {
 	width  int
 	height int
 
+	// treeScroll is the number of visible tree rows hidden above the pane top
+	// by the display window. It lets the mouse wheel (or a long test list under
+	// a short pane) scroll the tree independently of the cursor. 0 shows the
+	// first rows of VisibleNodes. It is clamped to the pane height in treePane
+	// and kept so the cursor stays visible by ensureCursorVisible.
+	treeScroll int
+
 	// cancel is non-nil while a run is in progress; calling it kills the
 	// current `go test` process group.
 	cancel context.CancelFunc

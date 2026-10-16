@@ -26,8 +26,8 @@ func seededModel(t *testing.T, pkgs []string, tests map[string][]string) *Model 
 	return m
 }
 
-func key(k tea.KeyType) tea.KeyMsg           { return tea.KeyMsg{Type: k} }
-func runeKey(r rune) tea.KeyMsg              { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}} }
+func key(k tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: k} }
+func runeKey(r rune) tea.KeyMsg    { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}} }
 
 func TestDecodeKey(t *testing.T) {
 	cases := []struct {
@@ -786,10 +786,52 @@ func TestArrowsOnOutputPaneScrollTheBuffer(t *testing.T) {
 	assertStrings(t, got, []string{"L6", "L7", "L8", "L9"})
 }
 
-// TestMouseWheelScrollsOutput: the wheel scrolls the output scrollback
-// independently of pane focus, one line per notch; other mouse events (motion,
-// clicks) are ignored. The wheel only acts on the output surface (the tree is
-// keyboard-navigated), so focus is unchanged.
+// TestArrowsScrollCursorIntoView: navigating with the cursor down a long,
+// expanded list keeps the cursor's row on screen: once the cursor crosses the
+// bottom of the tree pane the display window follows it. The wheel offset and
+// the cursor-driven offset share the same window, so a scrolled window whose
+// cursor is below it still brings the cursor into view.
+func TestArrowsScrollCursorIntoView(t *testing.T) {
+	m := seededModel(t, []string{"pkg1", "pkg2", "pkg3", "pkg4"},
+		map[string][]string{"pkg1": {"TestA", "TestB"}, "pkg2": {"TestC", "TestD"},
+			"pkg3": {"TestE", "TestF"}, "pkg4": {"TestG", "TestH"}})
+	for _, p := range m.tree.Root.Children {
+		m.tree.ToggleExpand(p)
+	}
+	m.focus = paneTree
+	m.width, m.height = 60, 6 // contentHeight = 5 -> window shows 5 rows
+
+	// 12 visible nodes; window [0..4]. Press Down past the window: each press
+	// moves the cursor one row and follows it. After 10 presses the cursor is
+	// on index 10 (2nd-to-last) and the window is near its clamp.
+	for i := 0; i < 10; i++ {
+		m.Update(key(tea.KeyDown))
+	}
+	if m.treeScroll < 5 {
+		t.Fatalf("cursor navigation did not bring the window down: treeScroll = %d, want >= 5", m.treeScroll)
+	}
+	// The cursor must be inside the current window.
+	m.Update(tea.KeyUp) // one up, window should not lose the cursor above
+	vis := m.tree.VisibleNodes()
+	idx := indexOfNode(vis, m.tree.Cursor)
+	if idx >= 0 && (idx < m.treeScroll || idx >= m.treeScroll+m.treePaneHeight()) {
+		t.Fatalf("cursor at index %d is outside window [%d, %d)", idx, m.treeScroll, m.treeScroll+m.treePaneHeight())
+	}
+}
+
+func indexOfNode(nodes []*tree.Node, want *tree.Node) int {
+	for i, n := range nodes {
+		if n == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// TestMouseWheelScrollsOutput: with the output pane focused, the wheel scrolls
+// the output scrollback one line per notch. A wheel event never moves the tree
+// cursor or changes focus; motion and click events are ignored (see
+// TestMouseNonWheelEventsAreIgnored).
 func TestMouseWheelScrollsOutput(t *testing.T) {
 	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
 	for i := 0; i < 10; i++ {
@@ -798,17 +840,15 @@ func TestMouseWheelScrollsOutput(t *testing.T) {
 	m.width, m.height = 60, 10
 	m.out.View(30, 4)
 
-	// Keep the tree focused to prove the wheel scrolls output regardless.
-	m.focus = paneTree
-	beforeFocus := m.focus
+	m.focus = paneOutput
 	cursorBefore := m.tree.Cursor
 
 	_, cmd := m.Update(tea.MouseMsg{Type: tea.MouseWheelUp})
 	if cmd != nil {
 		t.Fatalf("wheel up returned command %v, want nil", cmd)
 	}
-	if m.focus != beforeFocus {
-		t.Fatalf("focus changed on wheel, want %v", beforeFocus)
+	if m.focus != paneOutput {
+		t.Fatalf("focus changed on wheel, want paneOutput")
 	}
 	if m.tree.Cursor != cursorBefore {
 		t.Fatal("wheel must not move the tree cursor")
@@ -831,6 +871,57 @@ func TestMouseWheelScrollsOutput(t *testing.T) {
 	assertStrings(t, got, []string{"L6", "L7", "L8", "L9"})
 }
 
+// TestMouseWheelScrollsTree: with the tree pane focused (the default before
+// tab), the wheel scrolls the tree's display window so a long test list can be
+// browsed, and leaves both the cursor and the output scrollback untouched.
+func TestMouseWheelScrollsTree(t *testing.T) {
+	m := seededModel(t, []string{"pkg1", "pkg2", "pkg3", "pkg4"},
+		map[string][]string{"pkg1": {"TestA", "TestB"}, "pkg2": {"TestC", "TestD"},
+			"pkg3": {"TestE", "TestF"}, "pkg4": {"TestG", "TestH"}})
+	m.focus = paneTree
+	m.width, m.height = 60, 6 // contentHeight = 5 -> window shows 5 of 8 nodes
+	// Expand all packages so the full flat tree is visible: 4 packages + 8 tests.
+	for _, p := range m.tree.Root.Children {
+		m.tree.ToggleExpand(p)
+	}
+	if got, want := len(m.tree.VisibleNodes()), 12; got != want {
+		t.Fatalf("visible nodes = %d, want %d", got, want)
+	}
+
+	cursorBefore := m.tree.Cursor
+	outScrollBefore := m.out.scroll
+	_, cmd := m.Update(tea.MouseMsg{Type: tea.MouseWheelDown})
+	if cmd != nil {
+		t.Fatalf("wheel down returned command %v, want nil", cmd)
+	}
+	if m.tree.Cursor != cursorBefore {
+		t.Fatal("wheel must not move the tree cursor")
+	}
+	if m.out.scroll != outScrollBefore {
+		t.Fatal("wheel on the tree must not scroll the output buffer")
+	}
+	if m.treeScroll != 1 {
+		t.Fatalf("treeScroll = %d, want 1", m.treeScroll)
+	}
+
+	// Roll further down until the window is clamped at the last rows.
+	for i := 0; i < 8; i++ {
+		m.Update(tea.MouseMsg{Type: tea.MouseWheelDown})
+	}
+	// 12 nodes, height-5 window -> max scroll = 7 (last rows 7..11 shown).
+	if m.treeScroll != 7 {
+		t.Fatalf("treeScroll clamped to %d, want 7", m.treeScroll)
+	}
+
+	// Wheel up returns toward the top.
+	for i := 0; i < 10; i++ {
+		m.Update(tea.MouseMsg{Type: tea.MouseWheelUp})
+	}
+	if m.treeScroll != 0 {
+		t.Fatalf("treeScroll after wheel up = %d, want 0", m.treeScroll)
+	}
+}
+
 // TestMouseNonWheelEventsAreIgnored: motion and click events must not scroll the
 // output or change any state (the MVP ignores everything but the wheel).
 func TestMouseNonWheelEventsAreIgnored(t *testing.T) {
@@ -841,7 +932,7 @@ func TestMouseNonWheelEventsAreIgnored(t *testing.T) {
 	beforeScroll := m.out.scroll
 
 	for _, ev := range []tea.MouseEvent{
-		{Type: tea.MouseMotion},     // no button held
+		{Type: tea.MouseMotion},    // no button held
 		{Type: tea.MouseLeft},      // click
 		{Type: tea.MouseWheelLeft}, // horizontal wheel
 		{Type: tea.MouseWheelRight},

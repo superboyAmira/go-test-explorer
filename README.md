@@ -101,7 +101,7 @@ else Not run.
 | `tab`               | Toggle focus between the tree and output panes    |
 | `r`                 | Run the whole module                              |
 | `pgup` / `pgdown`   | Scroll the output pane by a page; `↑`/`↓` scroll a line while the output pane is focused |
-| `mouse wheel`       | Scroll the output pane (one line per notch) from either pane |
+| `mouse wheel`       | Scroll the focused pane: the test tree before `tab`, the output afterwards (one line per notch) |
 | `esc`               | Cancel the running test; no-op when idle          |
 | `ctrl+c`            | Cancel the running test, or quit when idle        |
 

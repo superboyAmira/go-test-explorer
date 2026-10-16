@@ -269,7 +269,7 @@ func TestOutputBufferViewTruncationAtRuneBoundary(t *testing.T) {
 	// A multi-byte line truncated mid-rune must not render a replacement
 	// character: the cut backs up to the last full rune.
 	b := newOutputBuffer()
-	b.Append("тест") // 8 bytes: each rune is 2 bytes
+	b.Append("тест")         // 8 bytes: each rune is 2 bytes
 	rendered := b.View(5, 1) // 5 is not a rune boundary
 	row := strings.Split(rendered, "\n")[0]
 	if strings.ContainsRune(row, '�') {

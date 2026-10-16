@@ -20,7 +20,7 @@ const (
 	EventTestSkipped
 	// EventOutput maps to a test2json "output" action that belongs to a test
 	// (its Test field is set); see translateEvent for package-level output.
-	EventOutput	// EventRunFinished is sent exactly once at the end of a run, whether the
+	EventOutput // EventRunFinished is sent exactly once at the end of a run, whether the
 	// `go test` process succeeded, failed or was canceled; ExitErr carries
 	// the process wait error (nil on success).
 	EventRunFinished

@@ -63,25 +63,40 @@ func (m *Model) View() string {
 // (rune-boundary-safe) to width before rendering so a long package path or
 // label never overflows into the output pane. The pane is padded to exactly
 // height rows, each width runes wide.
+//
+// A display window slides over VisibleNodes: treeScroll rows are hidden above
+// the pane top, and when more nodes than height are visible the window clamps
+// so the last rows can be reached by scrolling (there is no follow for the
+// tree — scroll stays where it is unless the cursor is moved).
 func (m *Model) treePane(width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
 	nodes := m.tree.VisibleNodes()
+
+	// Clamp the scroll to the valid range [0, len-height] (0 when everything
+	// fits): a long list under a short pane can scroll all the way down.
+	maxScroll := len(nodes) - height
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.treeScroll > maxScroll {
+		m.treeScroll = maxScroll
+	} else if m.treeScroll < 0 {
+		m.treeScroll = 0
+	}
+
 	var sb strings.Builder
-	for row, n := range nodes {
-		if row >= height {
-			break
-		}
+	for row := 0; row < height; row++ {
 		if row > 0 {
 			sb.WriteByte('\n')
 		}
-		sb.WriteString(padLine(truncateRune(m.treeRow(n), width), width))
-	}
-	// Fill any remaining rows with blank padded lines.
-	for row := len(nodes); row < height; row++ {
-		sb.WriteByte('\n')
-		sb.WriteString(strings.Repeat(" ", width))
+		idx := m.treeScroll + row
+		if idx >= len(nodes) {
+			sb.WriteString(strings.Repeat(" ", width))
+			continue
+		}
+		sb.WriteString(padLine(truncateRune(m.treeRow(nodes[idx]), width), width))
 	}
 	return sb.String()
 }
@@ -130,6 +145,73 @@ func (m *Model) depth(n *tree.Node) int {
 		d = 0
 	}
 	return d
+}
+
+// scrollTree shifts the tree display window by delta visible rows, clamping to
+// the valid range (the same clamp treePane applies). It is the mouse-wheel and
+// arrow scroll for the tree when that pane is focused.
+func (m *Model) scrollTree(delta int) {
+	vis := m.tree.VisibleNodes()
+	max := len(vis) - m.treePaneHeight()
+	if max < 0 {
+		max = 0
+	}
+	m.treeScroll += delta
+	if m.treeScroll > max {
+		m.treeScroll = max
+	} else if m.treeScroll < 0 {
+		m.treeScroll = 0
+	}
+}
+
+// treePaneHeight returns the height the tree pane renders at (the content
+// height: the window excludes the status bar row). It feeds scrollTree's clamp
+// so scroll and render agree on the window size.
+func (m *Model) treePaneHeight() int {
+	h := m.height
+	if h > 1 {
+		h--
+	}
+	return h
+}
+
+// ensureCursorVisible slides the tree display window so the cursor's row is on
+// screen after a MoveCursor. It keeps navigation and scroll consistent: arrows
+// move the cursor, and if that would take it out of the window the window
+// follows. A node not currently visible (cursor index < 0) is treated as the
+// closest edge in the cursor's move keeps it reachable — the caller's
+// MoveCursor has already clamped the index into VisibleNodes, so the cursor is
+// always present here.
+func (m *Model) ensureCursorVisible() {
+	vis := m.tree.VisibleNodes()
+	if len(vis) == 0 {
+		return
+	}
+	idx := -1
+	for i, n := range vis {
+		if n == m.tree.Cursor {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return // cursor is nil/absent; keep the window as it is
+	}
+	// The window is [cursorLine, cursorLine+win]. If the cursor is above the
+	// window top, bring it to the top; if below the bottom, to the bottom (or
+	// the last valid scroll).
+	win := m.treePaneHeight()
+	if win <= 0 {
+		return
+	}
+	if idx < m.treeScroll {
+		m.treeScroll = idx
+	} else if idx >= m.treeScroll+win {
+		m.treeScroll = idx - win + 1
+		if m.treeScroll < 0 {
+			m.treeScroll = 0
+		}
+	}
 }
 
 // statusBar renders the bottom status line: run state, pass/fail counts from

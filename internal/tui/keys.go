@@ -16,8 +16,8 @@ const (
 	keyCtrlC
 	keyPageUp
 	keyPageDown
-	keyTab      // toggle pane focus
-	keyRunAll   // r
+	keyTab    // toggle pane focus
+	keyRunAll // r
 	keyUnknown
 )
 

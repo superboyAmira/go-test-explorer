@@ -105,14 +105,14 @@ func TestIntegrationFullCycle(t *testing.T) {
 
 	// Each test/subtest in the fixture reaches its known terminal status.
 	want := map[string]tree.Status{
-		"example.com/fakemod/pkg1::TestPasses":               tree.StatusPassed,
-		"example.com/fakemod/pkg1::TestSkipped":              tree.StatusSkipped,
-		"example.com/fakemod/pkg1::TestWithSubtests":         tree.StatusPassed,
-		"example.com/fakemod/pkg1::TestWithSubtests/first":   tree.StatusPassed,
-		"example.com/fakemod/pkg1::TestWithSubtests/second":  tree.StatusPassed,
-		"example.com/fakemod/pkg1::TestWithSubtests/second/a": tree.StatusPassed,
+		"example.com/fakemod/pkg1::TestPasses":                  tree.StatusPassed,
+		"example.com/fakemod/pkg1::TestSkipped":                 tree.StatusSkipped,
+		"example.com/fakemod/pkg1::TestWithSubtests":            tree.StatusPassed,
+		"example.com/fakemod/pkg1::TestWithSubtests/first":      tree.StatusPassed,
+		"example.com/fakemod/pkg1::TestWithSubtests/second":     tree.StatusPassed,
+		"example.com/fakemod/pkg1::TestWithSubtests/second/a":   tree.StatusPassed,
 		"example.com/fakemod/pkg1::TestWithSubtests/second/a/b": tree.StatusPassed,
-		"example.com/fakemod/pkg2::TestFails":                tree.StatusFailed,
+		"example.com/fakemod/pkg2::TestFails":                   tree.StatusFailed,
 	}
 	for id, wantStatus := range want {
 		node := m.tree.Find(id)

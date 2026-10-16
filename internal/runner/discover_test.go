@@ -194,7 +194,7 @@ func TestParseListOutputSummaryWithoutTab(t *testing.T) {
 	out := strings.Join([]string{
 		"TestA",
 		"ok  example.com/fakemod/pkg1 0.01s", // no tab
-}, "\n")
+	}, "\n")
 	pkgs, tests := parseListOutput(bufio.NewScanner(strings.NewReader(out)))
 	if len(pkgs) != 0 {
 		t.Fatalf("pkgs = %q, want empty (no tab -> no path)", pkgs)
