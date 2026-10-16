@@ -15,6 +15,7 @@ import (
 func drainUntil(t *testing.T, ch <-chan Event, kinds ...EventKind) []Event {
 	t.Helper()
 	var got []Event
+	start := time.Now()
 	deadline := time.After(30 * time.Second)
 	for {
 		select {
@@ -30,7 +31,7 @@ func drainUntil(t *testing.T, ch <-chan Event, kinds ...EventKind) []Event {
 			for _, ev := range got {
 				lastKinds = append(lastKinds, ev.Kind)
 			}
-			t.Fatalf("drainUntil: no %v within 30s; got %d events, last kinds: %v", kinds, len(got), lastKinds)
+			t.Fatalf("drainUntil: no %v within 30s; %d events received in %s, last kinds: %v", kinds, len(got), time.Since(start).Round(time.Millisecond), lastKinds)
 		}
 	}
 }
@@ -427,6 +428,19 @@ func TestBuildArgs(t *testing.T) {
 	if err == nil {
 		t.Error("buildArgs with empty package path must fail")
 	}
+
+	// Mixing an empty Run (run all) with a non-empty Run is ambiguous: the
+	// empty Run would silently disable the filter for the other package.
+	_, _, err = buildArgs([]Target{
+		{Pkg: "a/pkg", Run: "^(T1)$"},
+		{Pkg: "b/pkg"},
+	})
+	if err == nil {
+		t.Error("buildArgs with mixed empty/non-empty Run must fail")
+	}
+	if err != nil && !strings.Contains(err.Error(), "cannot mix") {
+		t.Errorf("mixed Run error = %v, want the cannot-mix message", err)
+	}
 }
 
 func TestTranslateEvent(t *testing.T) {
@@ -583,6 +597,24 @@ func TestKillProcessGroupNilProcess(t *testing.T) {
 	killProcessGroup(New(""), cmd) // must not panic
 }
 
+// TestKillProcessGroupKillsOnce pins the killKilled once-guard: a second
+// call on the same (non-nil Process) cmd must be a no-op, so a stale or
+// reused pgid is never signaled a second time.
+func TestKillProcessGroupKillsOnce(t *testing.T) {
+	r := New("")
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer cmd.Process.Kill()
+
+	killProcessGroup(r, cmd)
+	killProcessGroup(r, cmd) // second call must be a no-op
+	if got := r.killKilled.Load(); got != 1 {
+		t.Fatalf("killKilled = %d after two calls, want 1 (the once-guard must fire)", got)
+	}
+}
+
 func TestRunCancelKillsProcessGroup(t *testing.T) {
 	// Process-group kill behavior: canceling the run must terminate the go
 	// test process (the group leader), not just the parent shell. The child's
@@ -708,11 +740,12 @@ func TestRunCancelAfterFinishIsNoop(t *testing.T) {
 	// no-op (no kill, no spurious cancel event).
 	cancel()
 	// No further EventRunError may be sent: nothing should arrive after the
-	// finished run.
+	// finished run. The watcher is spawned synchronously inside Run, so any
+	// spurious event would arrive in microseconds; 300ms is generous.
 	select {
 	case ev := <-r.Events():
 		t.Fatalf("unexpected event after cancel-after-finish: %v", ev)
-	case <-time.After(2 * time.Second):
+	case <-time.After(300 * time.Millisecond):
 		// Success: nothing was sent.
 	}
 

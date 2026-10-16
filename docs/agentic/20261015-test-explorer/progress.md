@@ -83,3 +83,7 @@
   "/" that is a single test node, not a subtest) stays NotRun until its
   first event; walking the descendants keeps the "every node under a
   running target is Running or terminal" invariant.
+- [decision] plan Task 1 fixture spec amended to include TestSleeps (I1, fixer
+  iteration 4): the fixture gained TestSleeps in iteration 3 (the only record
+  was telemetry.md), so the plan's fixture line now names it explicitly to
+  keep the plan an accurate record of the fixture contract.

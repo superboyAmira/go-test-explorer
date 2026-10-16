@@ -215,3 +215,26 @@ func TestSummaryPath(t *testing.T) {
 		t.Fatalf("summaryPath(empty path) = %q, %v, want false", pkg, ok)
 	}
 }
+
+func TestIsPkgSummaryQuestionPrefix(t *testing.T) {
+	// A `?   <path>  [no test files]` summary line (a package with no test
+	// files) is a package summary and must be recognized as such; the `? `
+	// prefix is the discriminator.
+	line := "?   example.com/mod/pkg2  [no test files]"
+	if !isPkgSummary(line) {
+		t.Fatalf("isPkgSummary(%q) = false, want true (the ? prefix marks a no-test-files summary)", line)
+	}
+	// And parseListOutput must skip such a summary: no package is listed and
+	// no pending names are attributed to it.
+	out := strings.Join([]string{
+		"TestA",
+		line,
+	}, "\n")
+	pkgs, tests := parseListOutput(bufio.NewScanner(strings.NewReader(out)))
+	if len(pkgs) != 0 {
+		t.Fatalf("pkgs = %q, want empty (a ? summary carries no names and is not listed)", pkgs)
+	}
+	if len(tests) != 0 {
+		t.Fatalf("tests = %v, want empty", tests)
+	}
+}

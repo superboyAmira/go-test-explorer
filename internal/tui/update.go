@@ -68,12 +68,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// started; leaving the flag set would apply the canceled-finish
 		// revert (ResetToNotRun) to the NEXT run's normal finish.
 		m.userCanceled = false
-		m.runAccepted = false
 		// Reset only the nodes this cycle marked Running: when the run was
 		// accepted (runAccepted) its terminating EventRunFinished already
 		// handled the revert, so a too-late runErrMsg must not wipe the
-		// statuses delivered by a canceled run.
-		if !m.runAccepted {
+		// statuses delivered by an already-finished (canceled or normally
+		// ended) run. Capture runAccepted before clearing it so the gate
+		// sees the pre-reset value.
+		accepted := m.runAccepted
+		m.runAccepted = false
+		if !accepted {
 			m.tree.ResetToNotRun()
 		}
 		m.err = msg.err

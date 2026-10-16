@@ -569,6 +569,82 @@ func TestCtrlCWhileRunningSetsUserCanceled(t *testing.T) {
 	}
 }
 
+// TestRunErrMsgAfterAcceptedRunDoesNotWipeStatuses pins the accepted branch
+// of the runAccepted gate: when a run was accepted (runAccepted=true) and has
+// already delivered its terminating event, a too-late runErrMsg must not
+// ResetToNotRun the statuses the finished run left behind (the EventRunFinished
+// already did whatever revert the run type required).
+func TestRunErrMsgAfterAcceptedRunDoesNotWipeStatuses(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.state = stateRunning
+	m.tree.SetStatus("pkg1::TestA", tree.StatusRunning)
+
+	// Simulate the run having been accepted and already finished: the
+	// terminating EventRunFinished flips runAccepted back to false, so set
+	// the field true first to stand in for the run-accepted state and drive
+	// the gate at runErrMsg.
+	m.runAccepted = true
+	_, _ = m.Update(runErrMsg{err: errors.New("late")})
+
+	if m.state != stateIdle {
+		t.Fatalf("state after too-late runErrMsg = %v, want idle", m.state)
+	}
+	if m.runAccepted {
+		t.Fatal("runAccepted must be cleared by runErrMsg")
+	}
+	// The accepted-branch gate must NOT revert: TestA stays Running (the
+	// finished run's own EventRunFinished already handled any revert).
+	if got := m.tree.Find("pkg1::TestA").Status; got != tree.StatusRunning {
+		t.Fatalf("TestA status after too-late runErrMsg = %v, want still Running (accepted run's statuses must not be wiped)", got)
+	}
+	if m.err == nil || m.err.Error() != "late" {
+		t.Fatalf("err = %v, want late", m.err)
+	}
+}
+
+// TestMarkRunningWalksMidRunInsertions pins walkRunning's descendant walk for
+// nodes created mid-run: a subtest inserted via InsertSubtest *before*
+// markRunning (the mid-run case where the subtest node exists but the package
+// was just marked Running) must start out Running rather than NotRun, so the
+// "every node under a running target is Running or terminal" invariant holds
+// for subtests that were not yet in the tree at the moment the run started.
+func TestMarkRunningWalksMidRunInsertions(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.state = stateRunning
+
+	// A subtest is discovered mid-run (via an EventTestStarted before
+	// markRunning is called on this cycle). It must not be left NotRun by a
+	// subsequent markRunning call.
+	sub := m.tree.InsertSubtest("pkg1", "TestA", "a")
+	if sub == nil {
+		t.Fatal("InsertSubtest returned nil")
+	}
+	if got := sub.Status; got != tree.StatusNotRun {
+		t.Fatalf("subtest status before markRunning = %v, want NotRun (fresh insert)", got)
+	}
+
+	// Package-scope markRunning must walk the subtest and set it to Running.
+	pkg := m.tree.Root.Children[0]
+	m.markRunning(pkg)
+
+	if got := sub.Status; got != tree.StatusRunning {
+		t.Fatalf("mid-run subtest status after markRunning = %v, want Running (walkRunning must cover subtests inserted before the mark)", got)
+	}
+
+	// A test inserted via InsertTest *before* markRunning on a package that
+	// was not yet in the tree at run start must also be marked Running.
+	testNode := m.tree.InsertTest("pkg1", "TestNew")
+	if testNode == nil {
+		t.Fatal("InsertTest returned nil")
+	}
+	// Reset it to NotRun to simulate the fresh-insert state.
+	testNode.Status = tree.StatusNotRun
+	m.markRunning(pkg)
+	if got := testNode.Status; got != tree.StatusRunning {
+		t.Fatalf("mid-run InsertTest node status after markRunning = %v, want Running (walkRunning must cover tests inserted before the mark)", got)
+	}
+}
+
 // TestViewTruncatesTreeRowsToPaneWidth verifies the tree pane never emits a
 // broken (mid-rune) row: a 30-rune package name at a leftW of 10 must truncate
 // to a valid UTF-8 prefix no wider than the pane.

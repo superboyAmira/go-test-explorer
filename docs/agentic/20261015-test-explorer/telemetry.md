@@ -110,3 +110,19 @@
 - cost_notes: Q1 CRITICAL drain invariant fixed (re-arm while running; unread-buffer regression test); stale userCanceled wiped statuses (Q11/T1/S4); late-cancel pgid reuse gated (Q6/S2); 7 new tests; I-batch deviations logged + plan text amended; commit c96648f
 - artifacts: commit c96648f
 - next: Step 5 iteration 3 (all five reviewers again) or no-progress termination
+
+### Stage report — Step 5 · Agent Review (iteration 3)
+- status: in progress (iteration 3 fixed; termination decision pending)
+- model_parent: coder
+- models_subagents: ['coder-medium' x5 reviewers, 'coder' fixer]
+- agents_used: [agentic-loop-quality, agentic-loop-implementation, agentic-loop-testing, agentic-loop-documentation, agentic-loop-simplification, agentic-loop-fixer]
+- tools: Agent x6 / Bash x5
+- files_touched: 20 (tree chain builder, runner discover/kill, TUI model/update/output, 6 test files, fakemod TestSleeps, README, plan, progress.md)
+- tokens: subagents ~170k est. (5 reviewers + fixer)
+- context: n/a (ledger window)
+- wall_time: ~35m (reviewers ~2.5m parallel + fixer ~30m)
+- gate: pass (label 5, 1 run, 0 red) after fixer
+- findings: total 37 / accepted 36 / rejected 1 (quality 7/7, implementation 4/4, testing 13/13, documentation 2/2, simplification 10/11)
+- cost_notes: drain re-arm contract pinned (T1/T7); abort test made deterministic (TestSleeps fixture, asserts userCanceled + revert); chain builder folded (S1); killedPGIDs -> per-Runner atomic; runErrMsg gated on runAccepted; plan text amended; commit 7a48e94
+- artifacts: commit 7a48e94
+- next: Step 5 termination decision (iteration 4 vs no-progress/declining findings) -> Phase 2 code smells

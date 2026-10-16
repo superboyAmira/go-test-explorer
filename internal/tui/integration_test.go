@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -155,9 +156,17 @@ func TestIntegrationFullCycle(t *testing.T) {
 func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 	m := fixtureModel(t)
 
-	runCmd := m.runAll()
+	// Drive the run on pkg2 only (TestSleeps + TestFails): TestSleeps sleeps
+	// ~2s, so it is guaranteed to still be in StatusRunning when the esc key
+	// arrives, regardless of fixture timing. This makes the revert assertion
+	// deterministic rather than a fallback t.Log.
+	testNode := m.tree.Find("example.com/fakemod/pkg2::TestSleeps")
+	if testNode == nil {
+		t.Fatal("TestSleeps not in the tree after discovery")
+	}
+	runCmd := m.runNode(testNode)
 	if runCmd == nil {
-		t.Fatal("runAll returned a nil command")
+		t.Fatal("runNode returned a nil command")
 	}
 	switch msg := runCmd().(type) {
 	case runStartedMsg:
@@ -168,14 +177,17 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 		t.Fatalf("run command returned %T, want runStartedMsg", msg)
 	}
 
-	// The fixture includes a ~2s sleeping test (pkg2::TestSleeps), so a
-	// run-all is still in flight when the cancel arrives: the abort is
-	// deterministic rather than racing the fixture's fast exit.
 	// Abort via the esc key path (exactly as a user would press esc while a
 	// run is in progress): this sets userCanceled=true and calls m.cancel().
 	m.Update(teaKeyEsc())
 	if !m.userCanceled {
 		t.Fatal("esc key while running must set userCanceled=true")
+	}
+	// TestSleeps was marked Running by markRunning at run start and, being a
+	// ~2s test, must still be Running at this point (esc arrives well before
+	// it finishes).
+	if got := testNode.Status; got != tree.StatusRunning {
+		t.Fatalf("TestSleeps status at abort time = %v, want Running (the run must still be in flight)", got)
 	}
 
 	// Drain until the terminating EventRunFinished flips the state to idle.
@@ -226,14 +238,16 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 	if !sawCancelMarker {
 		t.Error("abort must produce a cancel marker (EventRunError 'canceled' or non-nil ExitErr)")
 	}
-	// A node observed in StatusRunning before the cancel must be reverted to
-	// NotRun by the canceled finish (the userCanceled-gated ResetToNotRun).
+	// TestSleeps was guaranteed to be Running at abort time (asserted above);
+	// the canceled finish must have reverted it to NotRun via the
+	// userCanceled-gated ResetToNotRun.
+	if got := testNode.Status; got != tree.StatusNotRun {
+		t.Errorf("TestSleeps status after abort = %v, want NotRun (reverted by the canceled finish)", got)
+	}
 	if sawRunningNode != nil {
 		if got := sawRunningNode.Status; got != tree.StatusNotRun {
 			t.Errorf("node %q status after abort = %v, want NotRun (reverted by the canceled finish)", sawRunningNode.FullName, got)
 		}
-	} else {
-		t.Log("no node observed in StatusRunning before the cancel; the revert assertion was not exercised")
 	}
 	for _, pkg := range m.tree.Root.Children {
 		for _, c := range pkg.Children {
@@ -354,25 +368,31 @@ func TestIntegrationUnreadBufferDoesNotWedgeTUI(t *testing.T) {
 	// every eventMsg while state==stateRunning) ensures the drain is
 	// continuous: each eventMsg re-arms the channel read, so the buffer
 	// never fills to the point where the terminator is dropped.
-	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			ev, ok := <-m.runner.Events()
 			if !ok {
-				close(done)
 				return
 			}
 			m.Update(ev)
 			if m.state == stateIdle {
-				close(done)
 				return
 			}
 		}
 	}()
 
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
 	select {
 	case <-done:
-		// Success: the run finished and the TUI returned to idle.
+		// Success: the drain goroutine exited cleanly and the TUI returned to idle.
 	case <-time.After(30 * time.Second):
 		t.Fatal("TUI did not return to idle within 30s; the drain may have wedged")
 	}
