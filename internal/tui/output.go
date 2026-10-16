@@ -133,11 +133,14 @@ func (b *outputBuffer) View(width, height int) string {
 			line += pad[:width-len(line)]
 		} else if len(line) > width {
 			// Never split a multi-byte rune at the truncation point: back up
-			// to the start of the last fully fitting rune.
-			for len(line) > width && !utf8.RuneStart(line[width]) {
-				width--
+			// to the start of the last fully fitting rune. Use a local cut so
+			// the shared width (used for padLine padding of later rows) is
+			// untouched.
+			cut := width
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
 			}
-			line = line[:width]
+			line = line[:cut]
 		}
 		sb.WriteString(line)
 	}

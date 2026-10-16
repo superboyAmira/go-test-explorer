@@ -210,6 +210,53 @@ func (t *Tree) InsertSubtest(pkg, parentFullName, name string) *Node {
 	return cur
 }
 
+// InsertTest adds a top-level test node under the package pkg (creating the
+// package node if absent) and returns the created (or already existing) node.
+// This is the counterpart of InsertSubtest for top-level test names that
+// discovery missed (e.g. a test added after discovery ran). The node is
+// created with KindTest; idempotent (re-inserting an existing name returns
+// the existing node).
+func (t *Tree) InsertTest(pkg, name string) *Node {
+	if pkg == "" || name == "" {
+		return nil
+	}
+	pkgNode := t.Find(pkg)
+	if pkgNode == nil {
+		pkgNode = &Node{
+			ID:      pkg,
+			Kind:    KindPackage,
+			Name:    pkg,
+			PkgPath: pkg,
+			Parent:  t.Root,
+		}
+		if t.byID == nil {
+			t.byID = map[string]*Node{}
+		}
+		t.byID[pkgNode.ID] = pkgNode
+		t.Root.Children = append(t.Root.Children, pkgNode)
+	}
+	id := testID(pkg, name)
+	for _, c := range pkgNode.Children {
+		if c.ID == id {
+			return c
+		}
+	}
+	tn := &Node{
+		ID:       id,
+		Kind:     KindTest,
+		Name:     name,
+		FullName: name,
+		PkgPath:  pkg,
+		Parent:   pkgNode,
+	}
+	if t.byID == nil {
+		t.byID = map[string]*Node{}
+	}
+	t.byID[id] = tn
+	pkgNode.Children = append(pkgNode.Children, tn)
+	return tn
+}
+
 // SetStatus sets status on exactly the node whose ID matches id. If no such
 // node exists the call is a no-op. There is no propagation to descendants.
 func (t *Tree) SetStatus(id string, status Status) {

@@ -40,6 +40,9 @@ func New(workDir string) *Runner {
 // Events returns the channel that receives Events from the latest run. It is
 // buffered (256); a slow consumer may observe the reader goroutine blocking
 // once the buffer fills. The channel is shared between runs and never closed.
+// The "exactly one EventRunFinished" guarantee holds only while a consumer is
+// actively draining the channel (the TUI re-arms waitForActivity on every
+// eventMsg while running, so the buffer cannot fill and stall the drain).
 func (r *Runner) Events() <-chan Event {
 	return r.events
 }
@@ -67,9 +70,8 @@ func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests
 	return discover(ctx, dir)
 }
 
-// waitAndFinish marks the run as finished, waits for the reader goroutine and
-// sends the terminating EventRunFinished with exitErr. It is the single exit
-// point of run; after it returns, Running() is false and a new Run is allowed.
+// waitAndFinish marks the run finished, waits for the reader goroutine and
+// sends the terminating EventRunFinished (dropped if the consumer stopped).
 func (r *Runner) waitAndFinish(exitErr error) {
 	r.wg.Wait()
 	r.mu.Lock()
@@ -77,9 +79,6 @@ func (r *Runner) waitAndFinish(exitErr error) {
 	r.mu.Unlock()
 	select {
 	case r.events <- Event{Kind: EventRunFinished, ExitErr: exitErr}:
-	// If the consumer stopped reading, drop the terminator rather than
-	// blocking forever: the run is already marked finished above, so the
-	// runner is usable again (a new Run drains fresh events).
 	default:
 	}
 }

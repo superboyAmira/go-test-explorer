@@ -78,3 +78,19 @@
 - cost_notes: blocking gate after all 7 plan tasks; no repairs needed; no model calls
 - artifacts: .llm/verify/last.json (gate results)
 - next: Step 5 · Agent Review
+
+### Stage report — Step 5 · Agent Review (iteration 1)
+- status: in progress (iteration 1 fixed; iteration 2 next)
+- model_parent: coder
+- models_subagents: ['coder-medium' x5 reviewers, 'coder' fixer]
+- agents_used: [agentic-loop-quality, agentic-loop-implementation, agentic-loop-testing, agentic-loop-documentation, agentic-loop-simplification, agentic-loop-fixer]
+- tools: Agent x6 / Bash x8
+- files_touched: 22 (run.go cancel path, update.go, tree.go, output.go, main.go, fixtures, 18 tests, README, plan)
+- tokens: subagents ~150k est. (5 reviewers + fixer)
+- context: n/a (ledger window)
+- wall_time: ~35m (reviewers ~2m parallel + fixer ~30m)
+- gate: pass (label 5, 1 run, 0 red) after fixer
+- findings: total 62 / accepted 61 / rejected 1 (quality 13/15, implementation 5/5, testing 14/15, documentation 12/12, simplification 15/15)
+- cost_notes: cancel-path races (Q1/Q2), Model cmd race (Q5), ResetToNotRun on failed run (Q3) fixed; 18 new deterministic tests; -race clean; Q4 residual documented as plan semantics
+- artifacts: commit b08a79a
+- next: Step 5 iteration 2 (all five reviewers again)

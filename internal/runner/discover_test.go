@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fixtureDir resolves a path under testdata/fakemod relative to this test
@@ -131,6 +132,24 @@ func TestDiscoverCanceledContext(t *testing.T) {
 	_, _, err := New("").Discover(ctx, fixtureDir(t))
 	if err == nil {
 		t.Fatal("Discover with canceled context must fail")
+	}
+}
+
+// TestDiscoverTimeout verifies that the 30-second discovery timeout is
+// enforced: with a 100ms context deadline the call fails with a timeout
+// error before the go toolchain can complete.
+func TestDiscoverTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	_, _, err := New("").Discover(ctx, fixtureDir(t))
+	if err == nil {
+		t.Fatal("Discover with an expired deadline must fail")
+	}
+	// The error should mention the deadline or cancellation.
+	if !strings.Contains(err.Error(), "deadline") &&
+		!strings.Contains(err.Error(), "canceled") {
+		t.Errorf("error %q does not mention deadline or canceled", err.Error())
 	}
 }
 

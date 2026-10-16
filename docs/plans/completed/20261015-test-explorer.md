@@ -124,7 +124,11 @@ type Target struct {
 }
 
 type EventKind int // EventTestStarted, EventTestPassed, EventTestFailed, EventTestSkipped,
-                   // EventOutput, EventPackageDone, EventRunFinished, EventRunError
+                   // EventOutput, EventRunFinished, EventRunError
+                   // (EventPackageDone was in the original plan but was dropped
+                   //  during implementation: package-level pass/fail/skip events
+                   // from test2json are intentionally not surfaced — package
+                   //  status is derived from test events via Tree.StatusOf.)
 
 type Event struct {
     Kind    EventKind
@@ -137,7 +141,7 @@ type Event struct {
 
 type Runner struct { /* cmd, cancel, events chan, wg */ }
 func New(workDir string) *Runner
-func (r *Runner) Discover(ctx) (pkgs []string, tests map[string][]string, err error)
+func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, err error)
 func (r *Runner) Run(ctx, targets []Target) error   // асинхронно, события в r.Events()
 func (r *Runner) Events() <-chan Event
 func (r *Runner) Running() bool
@@ -169,8 +173,11 @@ type Model struct {
    EventTestStarted); EventTestPassed/Failed/Skipped → статус точно того узла, чьё имя
    совпало с Test из события; EventOutput → append в глобальный буфер; EventRunFinished →
    stateIdle, итог в статус-баре.
-4. Esc/Ctrl+C во время прогона: cancel → process group killed → EventRunFinished с ошибкой →
-   статусы незавершённых узлов возвращаются в NotRun (ResetToNotRun только для Running).
+4. Esc/Ctrl+C во время прогона: cancel → process group killed → EventRunError
+   "run: canceled" + EventRunFinished с non-nil ExitErr → незавершённые Running
+   узлы возвращаются в NotRun (ResetToNotRun, только для Running) — но ТОЛЬКО
+   если run был отменён пользователем (m.userCanceled=true). Нормально
+   завершённый (даже с ошибкой) run статусы не трогает.
 5. Отрисовка: левая панель — visible nodes с иконками статуса; правая — окно глобального
    буфера; статус-бар — состояние, число pass/fail, кейбинды.
 
@@ -293,8 +300,9 @@ Target'ы строятся из узла дерева в Task 4 по прави�
       expand-стрелки; правая панель — окно ЕДИНОГО глобального буфера прогона (Append на
       каждый EventOutput; очистка при старте нового прогона); статус-бар — состояние
       (Idle/Running/Passed N/Failed N из CountByStatus) и кейбинды
-- [x] Abort: esc/ctrl+c при Running → cancel → по EventRunFinished незавершённые Running узлы
-      → NotRun
+- [x] Abort: esc/ctrl+c при Running → cancel → по EventRunFinished незавершённые
+      Running узлы → NotRun (только если run был отменён пользователем:
+      m.userCanceled=true; нормально завершённый run статусы не трогает)
 - [x] Тесты: update-логика (навигация, toggle, запуск при Idle/блокировка при Running,
       обработка событий меняет статусы дерева), output view
 - [x] run the task's tests - must pass before next task

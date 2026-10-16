@@ -424,22 +424,31 @@ func TestUpdateDiscoveryPopulatesTree(t *testing.T) {
 }
 func TestEventForUnknownPackageAndTestIsNoop(t *testing.T) {
 	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
-	nodesBefore := len(m.tree.VisibleNodes())
 
-	// An event for a package that discovery never produced must be a no-op:
-	// no orphan nodes, no panic.
-	m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "unknown/pkg", Test: "TestX"})
 	// An event with an empty package is dropped before any tree lookup.
 	m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "", Test: "TestX"})
-	// A top-level test name not present under a known package: the node does
-	// not exist and SetStatus is a no-op.
+
+	// A top-level test for an unknown package: Q2 creates the package node
+	// and the test node (the package is added collapsed, so only the package
+	// node is visible; the test child is hidden until expanded).
+	m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "unknown/pkg", Test: "TestX"})
+
+	// A top-level test name not present under a known package (discovery
+	// missed it): Q2 creates the test node under the existing (collapsed)
+	// package, so it is not visible until the package is expanded.
 	m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "pkg1", Test: "TestNotDiscovered"})
 
-	if got := len(m.tree.VisibleNodes()); got != nodesBefore {
-		t.Fatalf("visible nodes = %d, want %d (unknown events must not create nodes)", got, nodesBefore)
+	// Both nodes must exist in the tree (Find uses the byID index, not
+	// VisibleNodes).
+	if m.tree.Find("unknown/pkg::TestX") == nil {
+		t.Error("Q2: event for unknown package must create the test node (not silently drop it)")
 	}
-	if m.tree.Find("unknown/pkg::TestX") != nil || m.tree.Find("pkg1::TestNotDiscovered") != nil {
-		t.Fatal("unknown test events created orphan nodes")
+	if m.tree.Find("pkg1::TestNotDiscovered") == nil {
+		t.Error("Q2: event for a missing top-level test under a known package must create the node")
+	}
+	// The unknown package node itself is visible (it's a top-level child).
+	if m.tree.Find("unknown/pkg") == nil {
+		t.Error("Q2: unknown package node must be created")
 	}
 	if m.tree.Find("pkg1::TestA").Status != tree.StatusNotRun {
 		t.Fatalf("existing node was mutated by an unrelated event")

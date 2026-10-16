@@ -139,7 +139,8 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 	}
 
 	// Plain exec.Command (not CommandContext): cancellation is handled
-	// explicitly below, which kills the whole process group so the go tool's
+	// explicitly below, which kills the whole process group (on unix; on
+	// windows the go process itself is killed) so the go tool's
 	// compile/test child processes die with it.
 	cmd := exec.Command("go", args...)
 	cmd.Dir = r.workDir
@@ -164,32 +165,40 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 	// Force-closing stdout unblocks a child that stopped producing output
 	// (e.g. blocked on stdin) so the reader's Wait returns and the run cannot
 	// hang with the UI stuck in "running".
-	canceled := make(chan struct{})
+	//
+	// done is closed by run() right after stream() returns (i.e. after
+	// cmd.Wait has reaped the process). The watcher selects on it so a cancel
+	// pressed after a normal exit cannot SIGKILL a process group whose pid
+	// may already have been reused: it only ever kills a live group.
+	done := make(chan struct{})
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-done:
+			return // the run already finished normally; nothing to cancel
+		}
 		killProcessGroup(cmd)
 		_ = stdout.Close()
-		close(canceled)
 	}()
 
 	waitErr := r.stream(cmd, stdout)
+	close(done)
 
-	// Cancellation is decided from the watcher, not from ctx.Err() at this
-	// instant: whether the run ended because the user canceled is the same
-	// even if the process happened to exit a hair after the cancel request.
-	select {
-	case <-canceled:
+	// After stream() has returned (i.e. cmd.Wait has reaped the process),
+	// ctx.Err() is a stable, race-free way to tell whether the user
+	// canceled: stream() returning implies Wait has finished, so the
+	// watcher's kill (if any) has already completed and ctx's state is
+	// settled.
+	if ctx.Err() != nil {
 		r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: canceled: %w", ctx.Err())})
 		waitErr = ctx.Err()
-	default:
-		if waitErr != nil {
-			// A nonzero `go test` exit (failing tests) is a normal finished
-			// run: the failures already arrived as test events. Any stderr
-			// content (setup problems, build errors) is surfaced as a run
-			// error.
-			if stderrNote := strings.TrimSpace(stderr.String()); stderrNote != "" {
-				r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: stderr: %s", stderrNote)})
-			}
+	} else if waitErr != nil {
+		// A nonzero `go test` exit (failing tests) is a normal finished
+		// run: the failures already arrived as test events. Any stderr
+		// content (setup problems, build errors) is surfaced as a run
+		// error.
+		if stderrNote := strings.TrimSpace(stderr.String()); stderrNote != "" {
+			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: stderr: %s", stderrNote)})
 		}
 	}
 	r.waitAndFinish(waitErr)
@@ -220,22 +229,28 @@ func (w *cappedWriter) String() string { return string(w.buf) }
 // pipe handles it. A JSON line that does not match the event shape decodes
 // into the zero event and is skipped by translateEvent without crashing; a
 // decoder failure mid-stream (output that stopped being an event stream)
-// surfaces as EventRunError, and the caller still drains and waits for the
-// process.
+// surfaces as EventRunError (with the error's context, which includes the
+// offending input where the decoder provides it) and the run still waits for
+// the process.
 func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 	r.wg.Add(1)
 	defer r.wg.Done()
 
 	dec := json.NewDecoder(stdout)
+	var lastLine string
 	for {
 		var t2j test2jsonEvent
 		if err := dec.Decode(&t2j); err != nil {
 			if err == io.EOF {
 				break
 			}
-			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: decode test2json stream: %w", err)})
+			// Include the last successfully decoded event's shape (or the
+			// decoder error itself, which carries the offending bytes for
+			// syntax errors) so a stream cut short is debuggable.
+			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: decode test2json stream: %w (last line: %q)", err, lastLine)})
 			break
 		}
+		lastLine = t2j.Test + "/" + t2j.Action
 		for _, ev := range translateEvent(&t2j) {
 			r.send(ev)
 		}
@@ -245,8 +260,10 @@ func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 
 // send delivers ev to the events channel, never blocking: if the buffer is
 // full (a slow or stopped consumer) the event is dropped. Losing a status
-// event is preferable to a goroutine that is wedged forever; the terminal
-// EventRunFinished is still guaranteed to flip the runner back to idle.
+// event is preferable to a goroutine that is wedged forever. The terminal
+// EventRunFinished is delivered as long as the consumer keeps draining
+// (which the TUI does: it re-arms waitForActivity on every eventMsg while a
+// run is in progress, so the buffer cannot fill up and stall the drain).
 func (r *Runner) send(ev Event) {
 	select {
 	case r.events <- ev:

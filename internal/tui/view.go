@@ -3,11 +3,26 @@ package tui
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
 )
+
+// truncateRune shortens s to at most width bytes, backing up to the start of
+// the last fully fitting rune so a multi-byte sequence is never split. It
+// returns s unchanged when it already fits.
+func truncateRune(s string, width int) string {
+	if len(s) <= width {
+		return s
+	}
+	cut := width
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
 
 // View renders the whole UI: the tree on the left, the output buffer on the
 // right, and a status line at the bottom.
@@ -25,11 +40,11 @@ func (m *Model) View() string {
 	if leftW < 1 {
 		leftW = 1
 	}
+	// The right pane takes whatever is left; on a one-column terminal it can
+	// be 0, which outputBuffer.View treats as an empty pane. Clamping
+	// rightW to a minimum of 1 independently of leftW would make the two
+	// panes sum to more than m.width and push the combined row wider.
 	rightW := m.width - leftW
-	if rightW < 1 {
-		rightW = 1
-	}
-
 	left := m.treePane(leftW, contentHeight)
 	right := m.out.View(rightW, contentHeight)
 	if m.focus == paneTree {
@@ -44,8 +59,10 @@ func (m *Model) View() string {
 
 // treePane renders the visible tree nodes as rows. Each row is indented by
 // depth, prefixed with an expand arrow (for collapsible nodes) and a status
-// icon, and the row under the cursor is highlighted. The pane is padded to
-// exactly height rows, each width runes wide.
+// icon, and the row under the cursor is highlighted. Every row is truncated
+// (rune-boundary-safe) to width before rendering so a long package path or
+// label never overflows into the output pane. The pane is padded to exactly
+// height rows, each width runes wide.
 func (m *Model) treePane(width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
@@ -59,7 +76,7 @@ func (m *Model) treePane(width, height int) string {
 		if row > 0 {
 			sb.WriteByte('\n')
 		}
-		sb.WriteString(padLine(m.treeRow(n), width))
+		sb.WriteString(padLine(truncateRune(m.treeRow(n), width), width))
 	}
 	// Fill any remaining rows with blank padded lines.
 	for row := len(nodes); row < height; row++ {
@@ -150,5 +167,5 @@ func (m *Model) statusBar(width, height int) string {
 	if line != "" {
 		line += "   " + dim(right)
 	}
-	return padLine(line, width)
+	return padLine(truncateRune(line, width), width)
 }

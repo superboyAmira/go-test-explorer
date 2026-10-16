@@ -36,7 +36,7 @@ go build -o go-test-explorer ./cmd/go-test-explorer
 ## Usage
 
 Run the tool from the root of any Go module (the directory containing
-`go.mod`). `go build`, `go vet` and `go test` must be on your `PATH`.
+`go.mod`). The Go toolchain must be on your `PATH` (the tool invokes `go test`).
 
 ```sh
 go-test-explorer           # discover and explore the module in the current working directory
@@ -65,8 +65,11 @@ package is selected.
 |   S TestSkipped           | ...                               |
 |   R TestWithSubtests      |                                   |
 +---------------------------+-----------------------------------+
- IDLE  passed 6 . failed 1 . skipped 1   <-/k move  <-/->/space expand  enter run  tab focus  r all  esc cancels  ctrl+c cancel/quit
+ IDLE  passed 6 . failed 1 . skipped 1   ↑↓/jk move  ←→/space expand  enter run  tab focus  r all  esc cancels  ctrl+c cancel/quit
 ```
+
+The mockup uses ASCII arrows for readability; the real status bar uses Unicode
+arrows (↑↓, ←→).
 
 The left pane shows the tree with an expand arrow (`>` collapsed, `v` expanded)
 and a one-character status icon; the right pane shows the output of the current

@@ -84,9 +84,3 @@ type runErrMsg struct{ err error }
 
 // eventMsg wraps a single runner.Event drained from the events channel.
 type eventMsg struct{ ev runner.Event }
-
-// finishedMsg marks the end of a run that the user canceled (esc/ctrl+c); the
-// EventRunFinished event itself carries no canceled flag, so the TUI records
-// it here to revert in-flight nodes to NotRun (a normally finished run resets
-// nothing).
-type finishedMsg struct{ canceled bool }

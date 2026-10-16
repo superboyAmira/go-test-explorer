@@ -26,8 +26,9 @@ const (
 	// the process wait error (nil on success).
 	EventRunFinished
 	// EventRunError is sent on a stream-level failure (the test2json stream
-	// could not be read or decoded), on a canceled run, or on a nonzero exit
-	// that produced stderr (build/setup errors). Err carries the cause. It is
+	// could not be read or decoded), on a canceled run (a single
+	// EventRunError with "run: canceled"), or on a nonzero exit that produced
+	// stderr (build/setup errors). Err carries the cause. It is always
 	// followed by EventRunFinished with the underlying process error.
 	EventRunError
 )

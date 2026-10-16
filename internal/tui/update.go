@@ -19,6 +19,13 @@ import (
 // discoveryMsg. A 30-second deadline bounds the call: a slow or stalled go
 // toolchain surfaces a discovery error instead of leaving an empty tree
 // forever.
+//
+// Note: the deadline is tied to the Init command's context, not to the
+// bubbletea program lifecycle. If the user quits during discovery (esc when
+// idle is a no-op, so the only quit path is ctrl+c when idle), the discovery
+// child keeps running up to the 30 s tail before the process exits. This is
+// acceptable for the MVP: discovery is a single one-shot call on startup and
+// the process exits immediately after the program closes.
 const discoveryTimeout = 30 * time.Second
 
 func (m *Model) Init() tea.Cmd {
@@ -56,14 +63,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runErrMsg:
 		m.state = stateIdle
 		m.cancel = nil
+		// Clear userCanceled too: a validation error means the run never
+		// started; leaving the flag set would apply the canceled-finish
+		// revert (ResetToNotRun) to the NEXT run's normal finish.
+		m.userCanceled = false
 		m.tree.ResetToNotRun()
 		m.err = msg.err
 		return m, nil
 
 	case eventMsg:
 		m.applyEvent(msg.ev)
-		// Keep draining until the run terminates; EventRunFinished flips the
-		// state back to idle, at which point we stop re-arming.
+		// Re-arm the drain unconditionally on every event while a run is
+		// in progress: each drained event must be followed by another
+		// waitForActivity cmd, otherwise the run's terminating
+		// EventRunFinished can be left unread in the runner's buffer and
+		// the TUI wedged in stateRunning forever (the runner drops the
+		// terminator on a full buffer rather than blocking, so a dropped
+		// terminator would never surface). A non-terminating event keeps
+		// the state running and re-arms; EventRunFinished flips the state
+		// to idle first, so the run stops re-arming exactly when it ends.
 		if m.state == stateRunning {
 			return m, waitForActivity(m.runner.Events())
 		}
@@ -203,9 +221,9 @@ func (m *Model) targetsFor(n *tree.Node) []runner.Target {
 	case tree.KindSubtest:
 		return []runner.Target{{Pkg: n.PkgPath, Run: subtestRun(n.FullName)}}
 	}
-	// n.Kind has only the three values above; the root and nil cases are
-	// handled before the switch, so this is defensive and unreachable.
-	return []runner.Target{{Pkg: "./...", Run: ""}}
+	// n.Kind has only the three values above (nil and root are handled
+	// before the switch), so the switch is exhaustive.
+	return nil
 }
 
 // markRunning flips the affected nodes to Running, mirroring the targets that
@@ -241,19 +259,23 @@ func (m *Model) markRunning(n *tree.Node) {
 // applyEvent updates the tree and output buffer from one runner event. It is
 // separated so tests can drive event handling directly without a real run.
 func (m *Model) applyEvent(ev runner.Event) {
+	var status tree.Status
 	switch ev.Kind {
 	case runner.EventTestStarted:
-		m.ensureTestNode(ev.Pkg, ev.Test)
-		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), tree.StatusRunning)
+		status = tree.StatusRunning
 	case runner.EventTestPassed:
-		m.ensureTestNode(ev.Pkg, ev.Test)
-		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), tree.StatusPassed)
+		status = tree.StatusPassed
 	case runner.EventTestFailed:
-		m.ensureTestNode(ev.Pkg, ev.Test)
-		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), tree.StatusFailed)
+		status = tree.StatusFailed
 	case runner.EventTestSkipped:
+		status = tree.StatusSkipped
+	}
+	if status != tree.StatusNotRun {
 		m.ensureTestNode(ev.Pkg, ev.Test)
-		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), tree.StatusSkipped)
+		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), status)
+		return
+	}
+	switch ev.Kind {
 	case runner.EventOutput:
 		m.out.Append(ev.Line)
 	case runner.EventRunError:
@@ -276,14 +298,20 @@ func (m *Model) applyEvent(ev runner.Event) {
 }
 
 // ensureTestNode inserts the subtest chain for a test-name path so its node
-// exists before a status is applied. Top-level tests (no '/') already exist
-// from discovery and are left alone.
+// exists before a status is applied. Top-level tests (no '/') normally already
+// exist from discovery; if discovery missed one (the node is absent) it is
+// created via InsertTest so the event is not silently dropped. A missing
+// parent for a subtest is a no-op (InsertSubtest returns nil).
 func (m *Model) ensureTestNode(pkg, full string) {
 	if pkg == "" || full == "" {
 		return
 	}
+	if m.tree.Find(nodeID(pkg, full)) != nil {
+		return
+	}
 	parent, seg := splitTestPath(full)
-	if seg == "" || parent == "" {
+	if parent == "" {
+		m.tree.InsertTest(pkg, seg)
 		return
 	}
 	m.tree.InsertSubtest(pkg, parent, seg)

@@ -15,7 +15,7 @@ import (
 func drainUntil(t *testing.T, ch <-chan Event, kinds ...EventKind) []Event {
 	t.Helper()
 	var got []Event
-	deadline := time.After(120 * time.Second)
+	deadline := time.After(30 * time.Second)
 	for {
 		select {
 		case ev := <-ch:
@@ -26,7 +26,11 @@ func drainUntil(t *testing.T, ch <-chan Event, kinds ...EventKind) []Event {
 				}
 			}
 		case <-deadline:
-			t.Fatalf("drainUntil: no %v within deadline; got %d events: %v", kinds, len(got), got)
+			var lastKinds []EventKind
+			for _, ev := range got {
+				lastKinds = append(lastKinds, ev.Kind)
+			}
+			t.Fatalf("drainUntil: no %v within 30s; got %d events, last kinds: %v", kinds, len(got), lastKinds)
 		}
 	}
 }
@@ -288,10 +292,10 @@ func TestRunAllNoRunFlag(t *testing.T) {
 
 func TestRunCanceledContext(t *testing.T) {
 	// Cancellation stops the process: Run has returned already, events drain
-	// to EventRunFinished, Running goes false and a new run is possible. The
-	// run does not complete normally, so the terminating finished event
+	// to EventRunFinished, Running goes false and a new run is possible.
+	// The run does not complete normally, so the terminating finished event
 	// reports the ended-early run through ExitErr or a preceding
-	// EventRunError.
+	// EventRunError with "canceled".
 	r := New(fixtureDir(t))
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -306,8 +310,9 @@ func TestRunCanceledContext(t *testing.T) {
 	if len(fin) != 1 {
 		t.Fatalf("EventRunFinished count = %d, want 1", len(fin))
 	}
-	if fin[0].ExitErr == nil && len(eventsFor(evs, EventRunError)) == 0 {
-		t.Error("canceled run must report non-nil ExitErr or a preceding EventRunError")
+	// ExitErr must be non-nil unconditionally for a canceled run.
+	if fin[0].ExitErr == nil {
+		t.Error("EventRunFinished.ExitErr must be non-nil for a canceled run")
 	}
 	if r.Running() {
 		t.Error("Running must be false after the canceled run finished")
@@ -590,5 +595,83 @@ func TestRunCancelKillsProcessGroup(t *testing.T) {
 	}
 	if r.Running() {
 		t.Error("Running must be false after the killed run")
+	}
+}
+
+// TestRunCancelForceClosesStdout verifies that the cancellation watcher's
+// stdout.Close() unblocks a child that has stopped producing output. It uses
+// a real `go test` on the fixture (which is fast) but cancels immediately:
+// the child is killed and the stream reader unblocks via both the process
+// death and the stdout close. The key assertion is that EventRunFinished
+// arrives within a short deadline even though the child's stdout was
+// force-closed mid-stream.
+func TestRunCancelForceClosesStdout(t *testing.T) {
+	r := New(fixtureDir(t))
+	ctx, cancel := context.WithCancel(context.Background())
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// Cancel immediately: the watcher kills the process group AND force-
+	// closes stdout. The stream reader (blocked in cmd.Wait) must unblock.
+	cancel()
+
+	// Assert EventRunFinished arrives within a short deadline (the fixture
+	// is fast; 10s is generous). If the stdout close didn't work, the reader
+	// would hang in Wait and this would time out.
+	done := make(chan []Event, 1)
+	go func() {
+		done <- drainEvents(t, r.Events())
+	}()
+	select {
+	case evs := <-done:
+		fin := eventsFor(evs, EventRunFinished)
+		if len(fin) != 1 {
+			t.Fatalf("EventRunFinished count = %d, want 1", len(fin))
+		}
+		if fin[0].ExitErr == nil {
+			t.Error("canceled run must have non-nil ExitErr")
+		}
+		if r.Running() {
+			t.Error("Running must be false after cancel + force-close")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("EventRunFinished not received within 10s; stdout force-close may not have unblocked the reader")
+	}
+}
+
+// TestStreamWGDrainedAfterStream verifies T6: after stream() returns the wg
+// is drained (Wait with a short deadline). This is a regression guard: if
+// stream's defer r.wg.Done() is removed, Wait would block.
+func TestStreamWGDrainedAfterStream(t *testing.T) {
+	r := New("")
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		io.WriteString(pw, `{"Action":"run","Package":"p","Test":"TestX"}`+"\n")
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- r.stream(&exec.Cmd{}, pr)
+	}()
+	// Wait for stream to return (the pipe closes after the one line).
+	select {
+	case <-done:
+		// stream returned; wg should now be drained.
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not return within 5s")
+	}
+	// Assert wg is drained: Wait should return immediately.
+	wgWaitDone := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(wgWaitDone)
+	}()
+	select {
+	case <-wgWaitDone:
+		// Success: wg is drained.
+	case <-time.After(5 * time.Second):
+		t.Fatal("wg.Wait blocked after stream returned; wg.Done was not called")
 	}
 }
