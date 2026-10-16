@@ -37,10 +37,12 @@ const stderrCapBytes = 1 << 20
 // test2jsonEvent is the shape of one test2json stream event (the fields this
 // package consumes; unknown fields are ignored).
 type test2jsonEvent struct {
-	Action  string
-	Package string
-	Test    string // full name with parents: TestParent/Sub
-	Output  string
+	Action      string
+	Package     string
+	ImportPath  string // set by the compiler events ("build-output", "build-fail") instead of Package
+	Test        string // full name with parents: TestParent/Sub
+	Output      string
+	FailedBuild string // set by the package-level "fail" action when the package did not build
 }
 
 // Run starts a test run for targets and returns immediately after validation.
@@ -209,9 +211,12 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 		waitErr = ctx.Err()
 	} else if waitErr != nil {
 		// A nonzero `go test` exit (failing tests) is a normal finished
-		// run: the failures already arrived as test events. Any stderr
-		// content (setup problems, build errors) is surfaced as a run
-		// error.
+		// run: the failures already arrived as test events. A package that
+		// failed to build is already surfaced through the stdout JSON stream
+		// by translateEvent (build-output -> package output + a run error)
+		// and writes nothing to the process's real stderr, so any stderr
+		// content here is a setup error (e.g. a missing/unknown target
+		// package, where go exits before emitting any JSON).
 		if stderrNote := strings.TrimSpace(stderr.String()); stderrNote != "" {
 			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: stderr: %s", stderrNote)})
 		}
@@ -272,6 +277,7 @@ func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 	r.wg.Add(1)
 	defer r.wg.Done()
 
+	st := &streamState{}
 	dec := json.NewDecoder(stdout)
 	var lastLine string
 	for {
@@ -287,7 +293,7 @@ func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 			break
 		}
 		lastLine = t2j.Test + "/" + t2j.Action
-		for _, ev := range translateEvent(&t2j) {
+		for _, ev := range st.translateEvent(&t2j) {
 			r.send(ev)
 		}
 	}
@@ -304,26 +310,110 @@ func (r *Runner) send(ev Event) {
 	}
 }
 
+// buildDiagCapLines bounds how many compiler diagnostic lines are held for a
+// package that fails to build: everything before the cap is dropped, so the
+// last lines (closest to the actual error) survive.
+const buildDiagCapLines = 50
+
+// streamState is the per-stream state of the test2json reader goroutine.
+// translateEvent is stateless over most of the stream; the one exception is a
+// package that fails to build, whose compiler diagnostics arrive BEFORE the
+// package's own events start (as "build-output" events carrying only the
+// ImportPath), so they are buffered here until the package-level fail with
+// FailedBuild flushes them. stream() runs on a single goroutine, so no
+// synchronization is needed.
+type streamState struct {
+	// buildDiag holds the diagnostic lines of the package currently building
+	// (import path + its buffered "build-output" lines). It is reset by the
+	// first non-build-output event, which is the event that follows the build
+	// phase: a package-level output/fail for the package that failed, or the
+	// first event of a healthy package.
+	buildDiag map[string][]string
+
+	// pkgFailedBuild is set when a package's build fails (FailedBuild seen)
+	// and cleared by the next package-level "start" event (the next package's
+	// build phase has begun; any buffered diagnostics were already flushed by
+	// the failing package's own package-level output/fail events). It is the
+	// flag that lets a package-level "output" event distinguish compiler
+	// diagnostics (forwarded) from normal bookkeeping like `ok pkg 0.1s`
+	// (dropped).
+	pkgFailedBuild bool
+}
+
+// recordBuildOutput appends a compiler diagnostic line for the package
+// building, keeping at most the last buildDiagCapLines.
+func (s *streamState) recordBuildOutput(importPath, line string) {
+	if s.buildDiag == nil {
+		s.buildDiag = map[string][]string{}
+	}
+	lines := append(s.buildDiag[importPath], line)
+	if len(lines) > buildDiagCapLines {
+		lines = lines[len(lines)-buildDiagCapLines:]
+	}
+	s.buildDiag[importPath] = lines
+}
+
+// flushBuildDiag returns the buffered diagnostic lines for importPath (empty
+// when none were buffered) and resets the buffer for the next build phase.
+// The buffer is keyed by one import path per build phase, so a flush drops
+// everything buffered.
+func (s *streamState) flushBuildDiag(importPath string) []string {
+	lines := s.buildDiag[importPath]
+	s.buildDiag = nil
+	return lines
+}
+
 // translateEvent maps one decoded test2json event to zero or more runner
 // Events:
 //
 //   - run of a test -> EventTestStarted
 //   - pass/fail/skip of a test -> EventTestPassed/EventTestFailed/EventTestSkipped
-//   - pass/fail/skip of the package itself (empty Test) -> nothing (dropped)
+//   - pass/skip of the package itself (empty Test) -> nothing (dropped)
+//   - fail of the package itself (empty Test) -> the buffered compiler
+//     diagnostics (EventOutput, Test empty) followed by EventRunError when the
+//     package failed to BUILD (FailedBuild set), so a broken package is not
+//     silent in the TUI; a package that merely failed its tests is dropped
+//     (the individual test failures already arrived)
 //   - output with a Test field -> EventOutput
+//   - output of the package itself (empty Test) -> forwarded as EventOutput
+//     while a build failure is in flight (compiler diagnostics that arrive
+//     through the package's own event stream), dropped otherwise
+//   - build-output -> buffered (s.recordBuildOutput) until the package-level
+//     fail with FailedBuild flushes it
 //
 // The test2json Test field already carries the full subtest path
 // (TestParent/Sub) and is passed through as-is. Package-level output (empty
-// Test) and package-level pass/fail are DROPPED: the TUI's output buffer shows
-// test output only, and the package-level bookkeeping (`=== RUN` lines and the
-// `ok pkg 0.1s` summary) would duplicate the statuses the test events already
-// deliver.
-func translateEvent(t2j *test2jsonEvent) []Event {
+// Test) and package-level pass/skip are DROPPED by default: the TUI's output
+// buffer shows test output only, and the package-level bookkeeping (`=== RUN`
+// lines and the `ok pkg 0.1s` summary) would duplicate the statuses the test
+// events already deliver. The one exception is a package that fails to build:
+// under `go test -json` the compiler diagnostics travel on stdout (nothing is
+// written to the process's real stderr), so without special handling a broken
+// package would be completely silent; its diagnostics are surfaced as
+// package-level output plus a run error. The Pkg field on a forwarded
+// package-level output event carries the failing package's import path.
+func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 	switch t2j.Action {
 	case "run":
 		return []Event{{Kind: EventTestStarted, Pkg: t2j.Package, Test: t2j.Test}}
 	case "pass", "fail", "skip":
 		if t2j.Test == "" {
+			if t2j.FailedBuild != "" {
+				// The failing package's build failed. Its compiler
+				// diagnostics were either already forwarded (as the
+				// package's own package-level output) or are still buffered
+				// (as build-output lines); flush any remaining buffered
+				// lines, then emit the run error so the TUI's status bar
+				// shows the failure even if the output buffer is not
+				// scrolled to the top.
+				diag := s.flushBuildDiag(t2j.Package)
+				evs := make([]Event, 0, len(diag)+1)
+				for _, line := range diag {
+					evs = append(evs, Event{Kind: EventOutput, Pkg: t2j.Package, Line: line})
+				}
+				evs = append(evs, Event{Kind: EventRunError, Err: fmt.Errorf("run: build failed: %s", t2j.Package)})
+				return evs
+			}
 			return nil
 		}
 		var kind EventKind
@@ -337,15 +427,50 @@ func translateEvent(t2j *test2jsonEvent) []Event {
 		}
 		return []Event{{Kind: kind, Pkg: t2j.Package, Test: t2j.Test}}
 	case "output":
+		// TrimRight strips the trailing newline plus any carriage return
+		// (Windows line endings), so lines arrive clean on every OS.
+		line := strings.TrimRight(t2j.Output, "\r\n")
 		if t2j.Test != "" {
-			// TrimRight strips the trailing newline plus any carriage return
-			// (Windows line endings), so lines arrive clean on every OS.
-			return []Event{{Kind: EventOutput, Pkg: t2j.Package, Test: t2j.Test, Line: strings.TrimRight(t2j.Output, "\r\n")}}
+			return []Event{{Kind: EventOutput, Pkg: t2j.Package, Test: t2j.Test, Line: line}}
 		}
-		// Package-level output: dropped per translateEvent's doc.
+		// Package-level output. When a build failure is in flight, this is
+		// the failing package's own stream (compiler diagnostics, including
+		// the "FAIL pkg [build failed]" summary line): forward it, and flush
+		// the buffered build-output diagnostics so the TUI sees the full
+		// compiler output. Otherwise (a healthy package's `ok pkg 0.1s` or
+		// similar bookkeeping) drop it.
+		if s.pkgFailedBuild {
+			diag := s.flushBuildDiag(t2j.Package)
+			evs := make([]Event, 0, len(diag)+1)
+			for _, d := range diag {
+				evs = append(evs, Event{Kind: EventOutput, Pkg: t2j.Package, Line: d})
+			}
+			evs = append(evs, Event{Kind: EventOutput, Pkg: t2j.Package, Line: line})
+			return evs
+		}
+		return nil
+	case "build-output":
+		// Compiler diagnostics arrive as "build-output" events BEFORE the
+		// failing package's own event stream starts (no Package field, only
+		// ImportPath). Set the flag so the following package-level output /
+		// fail events know to forward their content, and buffer the line so
+		// the flush can replay the full compiler output in order.
+		s.pkgFailedBuild = true
+		s.recordBuildOutput(t2j.ImportPath, strings.TrimRight(t2j.Output, "\r\n"))
+		return nil
+	case "start":
+		// A package-level "start" marks the beginning of a new package's own
+		// event stream. It is the boundary between one package's build phase
+		// and the next, so any buffered diagnostics (from a package that
+		// failed to build but whose fail event was not yet seen) are dropped
+		// and the build-failure flag is cleared. The start itself is
+		// bookkeeping and maps to nothing.
+		s.flushBuildDiag("")
+		s.pkgFailedBuild = false
 		return nil
 	default:
-		// start/pause/cont bookkeeping and unrecognized actions: not consumed.
+		// pause/cont/build-fail bookkeeping and unrecognized actions:
+		// not consumed.
 		return nil
 	}
 }

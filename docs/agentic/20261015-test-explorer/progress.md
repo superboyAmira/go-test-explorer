@@ -121,3 +121,33 @@
   test descendants, so no behavior change).
 - [decision] SM9: statusBar's height parameter dropped (always 1 at the single
   call site, guarding an impossible zero case); no test referenced it.
+
+## External-review iteration (step 7) decisions
+
+- [decision] X1 (build-failed package silent): the compiler diagnostics arrive
+  on stdout as `build-output` events (ImportPath only) BEFORE the package's
+  own event stream, followed by a package-level `fail` with `FailedBuild` set.
+  The fix adds a `streamState` to `translateEvent` that (1) buffers
+  `build-output` lines, (2) forwards the failing package's own package-level
+  `output` events (including the "FAIL pkg [build failed]" summary) as
+  `EventOutput`, and (3) emits `EventRunError` for the package-level `fail`
+  with `FailedBuild` set. This makes a broken package visible in both the
+  output pane (diagnostics) and the status bar (run error). Reason: under
+  `go test -json` build errors are routed through the stdout JSON stream,
+  not stderr, so the existing stderr-based `EventRunError` path never fires.
+- [decision] X1 fixture: a separate `testdata/buildfail` module (not added to
+  `fakemod`) so that `go test -list ./...` on `fakemod` (used by discovery)
+  still exits 0; a build-failing package in `fakemod` would make discovery
+  return an error and break `TestDiscoverFixtureModule` and all TUI
+  integration tests. Reason: the plan says never weaken existing tests, and
+  `pkgbad` does not fit `fakemod`'s documented contract (a module whose
+  packages all build).
+- [decision] X3 (output buffer reset on validation error): moved
+  `m.out.Reset()` from `runNode` into the `runStartedMsg` handler, so the
+  buffer is only reset after `Run` validation has passed. Reason: a
+  validation error (e.g. "already running") would otherwise wipe the
+  previous run's output for a run that never started.
+- [decision] X4 (run-all not gated on focus): added `m.focus == paneTree` to
+  the `keyRunAll` gate so pressing `r` while focused on the output pane does
+  not start a run-all, consistent with Enter. Reason: minor UX inconsistency;
+  the finding is accepted as-is.

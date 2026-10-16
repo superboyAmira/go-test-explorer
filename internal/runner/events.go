@@ -20,15 +20,15 @@ const (
 	EventTestSkipped
 	// EventOutput maps to a test2json "output" action that belongs to a test
 	// (its Test field is set); see translateEvent for package-level output.
-	EventOutput
-	// EventRunFinished is sent exactly once at the end of a run, whether the
+	EventOutput	// EventRunFinished is sent exactly once at the end of a run, whether the
 	// `go test` process succeeded, failed or was canceled; ExitErr carries
 	// the process wait error (nil on success).
 	EventRunFinished
 	// EventRunError is sent on a stream-level failure (the test2json stream
 	// could not be read or decoded), on a canceled run (a single
-	// EventRunError with "run: canceled"), or on a nonzero exit that produced
-	// stderr (build/setup errors). Err carries the cause. It is always
+	// EventRunError with "run: canceled"), on a package that failed to build
+	// ("run: build failed: <pkg>"), or on a nonzero exit that produced
+	// stderr (setup errors). Err carries the cause. It is always
 	// followed by EventRunFinished with the underlying process error.
 	EventRunError
 )

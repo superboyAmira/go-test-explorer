@@ -59,6 +59,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runStartedMsg:
 		// Run was accepted: begin draining the events channel.
 		m.runAccepted = true
+		// Reset the output buffer only now that the run has been accepted
+		// (validation passed). If we reset in runNode before the command runs,
+		// a validation error would wipe the previous run's output for a run
+		// that never started.
+		m.out.Reset()
 		return m, waitForActivity(m.runner.Events())
 
 	case runErrMsg:
@@ -150,7 +155,7 @@ func (m *Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focus = paneTree
 		}
 	case keyRunAll:
-		if m.state == stateIdle {
+		if m.state == stateIdle && m.focus == paneTree {
 			return m, m.runAll()
 		}
 	}
@@ -181,17 +186,18 @@ func waitForActivity(ch <-chan runner.Event) tea.Cmd {
 	}
 }
 
-// runNode starts a run for the target(s) derived from n. It marks the affected
-// nodes Running, clears the output buffer for the new run, and returns the
-// command that starts the run. Repeated runs are blocked by the caller (Enter
-// and r are ignored unless the state is idle). The returned command captures
-// only immutable inputs (the runner, the targets, the cancel pair) rather
-// than the Model: bubbletea runs commands on separate goroutines, where
-// reading Model fields would race Update.
+// runNode starts a run for the target(s) derived from n. It marks the
+// affected nodes Running, clears the error, and returns the command that
+// starts the run. The output buffer is reset in the runStartedMsg handler
+// (after Run validation has passed), not here, so a validation error does
+// not wipe the previous run's output. Repeated runs are blocked by the
+// caller (Enter and r are ignored unless the state is idle). The returned
+// command captures only immutable inputs (the runner, the targets, the
+// cancel pair) rather than the Model: bubbletea runs commands on separate
+// goroutines, where reading Model fields would race Update.
 func (m *Model) runNode(n *tree.Node) tea.Cmd {
 	targets := m.targetsFor(n)
 	m.markRunning(n)
-	m.out.Reset()
 	m.err = nil
 	m.state = stateRunning
 	m.userCanceled = false

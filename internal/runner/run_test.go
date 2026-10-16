@@ -446,48 +446,165 @@ func TestBuildArgs(t *testing.T) {
 func TestTranslateEvent(t *testing.T) {
 	// The action-to-event mapping, including the full subtest path pass-through
 	// and the package-level pass/fail -> dropped mapping.
-	got := translateEvent(&test2jsonEvent{Action: "run", Package: "p", Test: "TestParent/Sub"})
+	got := (&streamState{}).translateEvent(&test2jsonEvent{Action: "run", Package: "p", Test: "TestParent/Sub"})
 	if len(got) != 1 || got[0].Kind != EventTestStarted || got[0].Test != "TestParent/Sub" {
 		t.Errorf("run -> %v, want one EventTestStarted with TestParent/Sub", got)
 	}
 
-	got = translateEvent(&test2jsonEvent{Action: "pass", Package: "p", Test: "TestParent/Sub"})
+	got = (&streamState{}).translateEvent(&test2jsonEvent{Action: "pass", Package: "p", Test: "TestParent/Sub"})
 	if len(got) != 1 || got[0].Kind != EventTestPassed || got[0].Test != "TestParent/Sub" {
 		t.Errorf("pass -> %v, want one EventTestPassed with TestParent/Sub", got)
 	}
 
-	got = translateEvent(&test2jsonEvent{Action: "fail", Package: "p", Test: "TestX"})
+	got = (&streamState{}).translateEvent(&test2jsonEvent{Action: "fail", Package: "p", Test: "TestX"})
 	if len(got) != 1 || got[0].Kind != EventTestFailed || got[0].Test != "TestX" {
 		t.Errorf("fail -> %v, want one EventTestFailed with TestX", got)
 	}
 
-	got = translateEvent(&test2jsonEvent{Action: "skip", Package: "p", Test: "TestS"})
+	got = (&streamState{}).translateEvent(&test2jsonEvent{Action: "skip", Package: "p", Test: "TestS"})
 	if len(got) != 1 || got[0].Kind != EventTestSkipped || got[0].Test != "TestS" {
 		t.Errorf("skip -> %v, want one EventTestSkipped with TestS", got)
 	}
 
-	got = translateEvent(&test2jsonEvent{Action: "output", Package: "p", Test: "TestX", Output: "line\n"})
+	got = (&streamState{}).translateEvent(&test2jsonEvent{Action: "output", Package: "p", Test: "TestX", Output: "line\n"})
 	if len(got) != 1 || got[0].Kind != EventOutput || got[0].Line != "line" {
 		t.Errorf("output -> %v, want one EventOutput with bare line", got)
 	}
 
 	// Package-level pass (empty Test) is dropped: package status is derived
 	// from the test events, so no package-level event is emitted.
-	got = translateEvent(&test2jsonEvent{Action: "pass", Package: "p"})
+	got = (&streamState{}).translateEvent(&test2jsonEvent{Action: "pass", Package: "p"})
 	if got != nil {
 		t.Errorf("package pass -> %v, want dropped", got)
 	}
 
 	// Package-level output (empty Test) is dropped.
-	got = translateEvent(&test2jsonEvent{Action: "output", Package: "p", Output: "ok p 0.1s\n"})
+	got = (&streamState{}).translateEvent(&test2jsonEvent{Action: "output", Package: "p", Output: "ok p 0.1s\n"})
 	if got != nil {
 		t.Errorf("package-level output -> %v, want dropped", got)
 	}
 
 	// Bookkeeping actions (start/cont) map to nothing.
-	got = translateEvent(&test2jsonEvent{Action: "start", Package: "p"})
+	got = (&streamState{}).translateEvent(&test2jsonEvent{Action: "start", Package: "p"})
 	if got != nil {
 		t.Errorf("start -> %v, want nil", got)
+	}
+}
+
+// TestTranslateEventBuildFailure pins the X1 contract: a package that fails to
+// build must surface diagnostics and a run error. The compiler diagnostics
+// arrive as "build-output" events (ImportPath only) BEFORE the package's own
+// events; the package-level "output" events then carry the summary line; the
+// package-level "fail" with FailedBuild flushes everything as
+// package-level output followed by EventRunError. A package whose tests fail
+// (no FailedBuild) must NOT get a run error.
+func TestTranslateEventBuildFailure(t *testing.T) {
+	st := &streamState{}
+
+	// 1. build-output lines (no Package field, ImportPath set): buffered, not
+	//    emitted yet.
+	got := st.translateEvent(&test2jsonEvent{Action: "build-output", ImportPath: "p", Output: "# p\n"})
+	if got != nil {
+		t.Errorf("build-output (first) -> %v, want buffered (nil)", got)
+	}
+	got = st.translateEvent(&test2jsonEvent{Action: "build-output", ImportPath: "p", Output: "./bad.go:3:9: undefined: notDefined\n"})
+	if got != nil {
+		t.Errorf("build-output (second) -> %v, want buffered (nil)", got)
+	}
+
+	// 2. Package-level "start" for the same package: buffered diagnostics are
+	//    flushed (the package's own event stream begins, so the build phase is
+	//    over); the start itself is bookkeeping and maps to nothing.
+	got = st.translateEvent(&test2jsonEvent{Action: "start", Package: "p"})
+	if got != nil {
+		t.Errorf("start after buffered build-output -> %v, want nil (buffer flushed silently)", got)
+	}
+
+	// 3. Package-level "output" for a healthy package (no build in flight):
+	//    still dropped.
+	got = st.translateEvent(&test2jsonEvent{Action: "output", Package: "p", Output: "ok p 0.1s\n"})
+	if got != nil {
+		t.Errorf("healthy package output -> %v, want dropped", got)
+	}
+
+	// 4. A real build failure: buffer the diagnostics, then the package-level
+	//    "output" for the failing package is forwarded (with the buffered
+	//    build-output lines flushed before it), and the package-level "fail"
+	//    with FailedBuild emits EventRunError.
+	st = &streamState{}
+	got = st.translateEvent(&test2jsonEvent{Action: "build-output", ImportPath: "p", Output: "# p\n"})
+	got = st.translateEvent(&test2jsonEvent{Action: "build-output", ImportPath: "p", Output: "./bad.go:3:9: undefined: notDefined\n"})
+	// The package's own stream begins: its package-level "output" (the
+	// "FAIL\tp [build failed]" summary) is forwarded, preceded by the two
+	// buffered build-output lines (flushed in order).
+	got = st.translateEvent(&test2jsonEvent{Action: "output", Package: "p", Output: "FAIL\tp [build failed]\n"})
+	if len(got) != 3 {
+		t.Fatalf("package-level output during build failure -> %d events, want 3 (2 buffered + summary)", len(got))
+	}
+	if got[0].Kind != EventOutput || got[0].Line != "# p" {
+		t.Errorf("event 0 = %v, want EventOutput '# p'", got[0])
+	}
+	if got[1].Kind != EventOutput || got[1].Line != "./bad.go:3:9: undefined: notDefined" {
+		t.Errorf("event 1 = %v, want EventOutput compiler line", got[1])
+	}
+	if got[2].Kind != EventOutput || got[2].Line != "FAIL\tp [build failed]" {
+		t.Errorf("event 2 = %v, want EventOutput 'FAIL p [build failed]'", got[2])
+	}
+	// The package-level fail with FailedBuild emits the run error (no more
+	// buffered lines to flush).
+	got = st.translateEvent(&test2jsonEvent{Action: "fail", Package: "p", FailedBuild: "p"})
+	if len(got) != 1 || got[0].Kind != EventRunError || got[0].Err == nil || !strings.Contains(got[0].Err.Error(), "build failed") {
+		t.Errorf("package-level fail with FailedBuild -> %v, want exactly one EventRunError with 'build failed'", got)
+	}
+
+	// 5. A package whose tests fail (no FailedBuild): package-level fail is
+	//    still dropped (the individual test failures already arrived).
+	got = st.translateEvent(&test2jsonEvent{Action: "fail", Package: "p"})
+	if got != nil {
+		t.Errorf("package-level fail without FailedBuild -> %v, want dropped", got)
+	}
+}
+
+// TestRunBuildFailedPackageSurfacesNotSilent pins the X1 end-to-end contract
+// against a real fixture: a package that does not compile must surface an
+// EventRunError (or the diagnostics as EventOutput) so the TUI is not silent.
+// Before the fix, such a run produced zero events and returned to idle as if
+// nothing ran.
+//
+// The buildfail fixture is a separate module from fakemod so that its
+// build-failure does not affect fakemod's discovery (go test -list exits
+// non-zero if any package in the module fails to build, which would break
+// TestDiscoverFixtureModule and the TUI integration tests).
+func TestRunBuildFailedPackageSurfacesNotSilent(t *testing.T) {
+	buildFailDir := fixtureDir(t, "..", "buildfail")
+	r := New(buildFailDir)
+	ctx := context.Background()
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/buildfail"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+
+	// The run must produce SOME visible signal: either an EventRunError with
+	// "build failed" or EventOutput lines carrying the compiler diagnostics.
+	// (Both are expected in practice; at least one is required to not be silent.)
+	var sawRunError, sawDiag bool
+	for _, ev := range evs {
+		if ev.Kind == EventRunError && ev.Err != nil && strings.Contains(ev.Err.Error(), "build failed") {
+			sawRunError = true
+		}
+		if ev.Kind == EventOutput && (strings.Contains(ev.Line, "undefined") || strings.Contains(ev.Line, "build failed") || strings.HasPrefix(ev.Line, "#")) {
+			sawDiag = true
+		}
+	}
+	if !sawRunError && !sawDiag {
+		t.Errorf("build-failed package produced no visible signal (no EventRunError 'build failed' and no diagnostic EventOutput); event kinds = %v", kinds(evs))
+	}
+	if fin := eventsFor(evs, EventRunFinished); len(fin) != 1 {
+		t.Fatalf("EventRunFinished = %v, want exactly one", fin)
+	}
+	if r.Running() {
+		t.Error("Running must be false after the build-failed run")
 	}
 }
 

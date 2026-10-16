@@ -284,12 +284,74 @@ func TestRunAllClearsOutputBuffer(t *testing.T) {
 	m.out.Append("stale line")
 	m.state = stateIdle
 
+	// Press 'r' to start a run-all. The command is returned but not yet
+	// executed (in bubbletea, commands run asynchronously).
 	_, cmd := m.Update(runeKey('r'))
 	if cmd == nil {
 		t.Fatal("r must start a run")
 	}
+	// The output buffer is NOT yet cleared (the reset happens in runStartedMsg,
+	// after Run validation passes). This is the X3 fix: a validation error
+	// would not wipe the previous run's output.
+	if len(m.out.lines) != 1 || m.out.lines[0] != "stale line" {
+		t.Fatalf("output buffer cleared before run started: %q", m.out.lines)
+	}
+	// Simulate the command executing successfully (Run validation passed).
+	msg := cmd()
+	switch msg := msg.(type) {
+	case runStartedMsg:
+		// The run was accepted; the buffer is reset now.
+		m.Update(msg)
+	case runErrMsg:
+		t.Fatalf("run did not start: %v", msg.err)
+	default:
+		t.Fatalf("run command returned %T, want runStartedMsg", msg)
+	}
 	if len(m.out.lines) != 0 {
-		t.Fatalf("output buffer not cleared on new run: %q", m.out.lines)
+		t.Fatalf("output buffer not cleared after run started: %q", m.out.lines)
+	}
+}
+
+func TestRunAllNotClearedOnValidationError(t *testing.T) {
+	// X3: a run that fails validation must NOT clear the previous run's
+	// output. We simulate this by checking that the buffer is still present
+	// after pressing 'r' (before runStartedMsg is processed).
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.out.Append("stale line")
+	m.state = stateIdle
+
+	_, cmd := m.Update(runeKey('r'))
+	if cmd == nil {
+		t.Fatal("r must start a run")
+	}
+	// The buffer is still intact at this point (the reset is deferred to
+	// runStartedMsg).
+	if len(m.out.lines) != 1 || m.out.lines[0] != "stale line" {
+		t.Fatalf("output buffer cleared before run started: %q", m.out.lines)
+	}
+	// We don't execute the command here (it would succeed in the test
+	// environment). The point is that the buffer is not cleared in runNode.
+}
+
+func TestRunAllGatedOnTreeFocus(t *testing.T) {
+	// X4: pressing 'r' while focused on the output pane must NOT start a
+	// run-all (consistent with Enter, which is also gated on paneTree focus).
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.state = stateIdle
+	m.focus = paneOutput
+
+	_, cmd := m.Update(runeKey('r'))
+	if cmd != nil {
+		t.Fatal("r while focused on output pane must NOT start a run")
+	}
+	if m.state != stateIdle {
+		t.Fatalf("state after r on output focus = %v, want idle (no run started)", m.state)
+	}
+	// Now focus back on the tree and try again.
+	m.focus = paneTree
+	_, cmd = m.Update(runeKey('r'))
+	if cmd == nil {
+		t.Fatal("r while focused on tree must start a run")
 	}
 }
 

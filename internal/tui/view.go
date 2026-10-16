@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
 )
@@ -169,17 +168,4 @@ func (m *Model) statusBar(width int) string {
 		line += "   " + dim(right)
 	}
 	return padLine(truncateRune(line, width), width)
-}
-
-// padCell returns s right-padded with spaces so its ANSI-visible width is
-// exactly w (s unchanged when its visible width is already w or more). It
-// under-pads rather than over-pads a line with wide (East Asian) characters,
-// whose width StringWidth measures in grapheme clusters rather than display
-// cells.
-func padCell(s string, w int) string {
-	d := w - ansi.StringWidth(s)
-	if d <= 0 {
-		return s
-	}
-	return s + strings.Repeat(" ", d)
 }
