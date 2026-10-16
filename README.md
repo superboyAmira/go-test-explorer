@@ -129,4 +129,7 @@ go test ./...    # unit and integration tests
   as ordinary test nodes.
 - The output pane shows a single global buffer for the current/most recent run,
   not a per-node buffer (there is no per-test output history).
-- Package-level output is dropped; the right pane shows test output only.
+- Package-level output is dropped; the right pane shows test output only (the
+  one exception: when a package fails to build, its compiler diagnostics and
+  the `FAIL pkg [build failed]` summary are forwarded to the right pane and
+  raised as a run error, so a broken package is not silent).
