@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -37,8 +36,8 @@ func statusStyle(status tree.Status) lipgloss.Style {
 }
 
 // statusIcon returns the single character icon used in the tree pane for a
-// status. Non-terminal and unimplemented statuses render as a blank slot so a
-// row never looks dashed out.
+// status. Every status but StatusNotRun renders a letter (P/F/R/S); only
+// StatusNotRun renders a blank slot so an unrun row never looks dashed out.
 func statusIcon(status tree.Status) string {
 	switch status {
 	case tree.StatusPassed:
@@ -81,11 +80,6 @@ func padLine(s string, width int) string {
 		return s + strings.Repeat(" ", width-len(s))
 	}
 	return s[:width]
-}
-
-// itoa is a small int-to-decimal helper avoiding a fmt import in render paths.
-func itoa(n int) string {
-	return strconv.Itoa(n)
 }
 
 // joinHorizontal stitches two multi-line pane strings side by side, padding the

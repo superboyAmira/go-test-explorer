@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -130,9 +131,9 @@ func (m *Model) statusBar(width, height int) string {
 	}
 
 	counts := m.tree.CountByStatus()
-	stats := "passed " + itoa(counts[tree.StatusPassed]) +
-		" · failed " + itoa(counts[tree.StatusFailed]) +
-		" · skipped " + itoa(counts[tree.StatusSkipped])
+	stats := "passed " + strconv.Itoa(counts[tree.StatusPassed]) +
+		" · failed " + strconv.Itoa(counts[tree.StatusFailed]) +
+		" · skipped " + strconv.Itoa(counts[tree.StatusSkipped])
 
 	var right string
 	if m.err != nil {

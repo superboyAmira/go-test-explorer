@@ -1,6 +1,9 @@
 package tui
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // outputBuffer is the single global buffer of the active/last test run. The
 // right pane always renders it (there are no per-node buffers in the MVP). It
@@ -18,8 +21,8 @@ type outputBuffer struct {
 	// while not following. 0 is the bottom (and the only valid value when
 	// follow is true).
 	scroll int
-	// height is the last window height the buffer was rendered at, used by
-	// Append to keep the window pinned while following.
+	// height is the last window height the buffer was rendered at; it feeds
+	// pageSize (PageUp/PageDown) and the window math in View.
 	height int
 }
 
@@ -79,9 +82,6 @@ func (b *outputBuffer) pageSize() int {
 	if b.height > 1 {
 		return b.height - 1
 	}
-	if b.height == 1 {
-		return 1
-	}
 	return 1
 }
 
@@ -132,6 +132,11 @@ func (b *outputBuffer) View(width, height int) string {
 		if len(line) < width {
 			line += pad[:width-len(line)]
 		} else if len(line) > width {
+			// Never split a multi-byte rune at the truncation point: back up
+			// to the start of the last fully fitting rune.
+			for len(line) > width && !utf8.RuneStart(line[width]) {
+				width--
+			}
 			line = line[:width]
 		}
 		sb.WriteString(line)

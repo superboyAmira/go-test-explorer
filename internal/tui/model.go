@@ -40,6 +40,11 @@ type Model struct {
 	// current `go test` process group.
 	cancel context.CancelFunc
 
+	// userCanceled is set when the user cancels the run (esc/ctrl+c); it
+	// gates the Running->NotRun reset on the terminating EventRunFinished so
+	// a normally (non-canceled) finished run leaves statuses untouched.
+	userCanceled bool
+
 	// err is the last update-level error (discovery failure, run validation
 	// error), shown in the status bar.
 	err error
@@ -59,7 +64,8 @@ func New(r *runner.Runner) *Model {
 	}
 }
 
-// message types.
+// TUI messages (bubbletea Msg types produced by the model's commands and
+// fed back through Update).
 
 // discoveryMsg carries the result of the Init discovery command.
 type discoveryMsg struct {
@@ -78,3 +84,9 @@ type runErrMsg struct{ err error }
 
 // eventMsg wraps a single runner.Event drained from the events channel.
 type eventMsg struct{ ev runner.Event }
+
+// finishedMsg marks the end of a run that the user canceled (esc/ctrl+c); the
+// EventRunFinished event itself carries no canceled flag, so the TUI records
+// it here to revert in-flight nodes to NotRun (a normally finished run resets
+// nothing).
+type finishedMsg struct{ canceled bool }

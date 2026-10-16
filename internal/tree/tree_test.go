@@ -445,3 +445,45 @@ func TestCountByStatusByKind(t *testing.T) {
 		t.Errorf("total = %d, want 5", total)
 	}
 }
+
+func TestInsertSubtestEmptyNameNoMutation(t *testing.T) {
+	tree := testTree()
+	testOne := tree.Find("example.com/a::TestOne")
+	if children := len(testOne.Children); children != 0 {
+		t.Fatalf("TestOne has %d children before insert, want 0", children)
+	}
+	// An empty name (or an all-empty-segment name) is invalid input: nothing
+	// changes and the package subtree is left untouched.
+	if n := tree.InsertSubtest("example.com/a", "TestOne", ""); n != nil {
+		t.Fatalf("InsertSubtest(\"\") = %+v, want nil", n)
+	}
+	if n := tree.InsertSubtest("example.com/a", "TestOne", "/"); n != nil {
+		t.Fatalf("InsertSubtest(\"/\") = %+v, want nil", n)
+	}
+	if children := len(testOne.Children); children != 0 {
+		t.Fatalf("TestOne has %d children after empty inserts, want 0", children)
+	}
+	if n := tree.Find("example.com/a::TestOne"); n != testOne {
+		t.Fatalf("TestOne node lost or replaced after empty inserts")
+	}
+}
+
+func TestFindGuards(t *testing.T) {
+	if n := (&Tree{}).Find("x"); n != nil {
+		t.Fatalf("Find on a nil-Root tree = %+v, want nil", n)
+	}
+	if n := (&Tree{}).Find(""); n != nil {
+		t.Fatalf("Find(\"\") = %+v, want nil", n)
+	}
+	// A well-formed tree: the guards plus a real lookup.
+	tree := testTree()
+	if n := tree.Find(""); n != nil {
+		t.Fatalf("Find(\"\") on a populated tree = %+v, want nil", n)
+	}
+	if tree.Find("example.com/a") == nil {
+		t.Fatal("Find missed an existing package node")
+	}
+	if tree.Find("example.com/missing") != nil {
+		t.Fatal("Find returned a node for a missing ID")
+	}
+}

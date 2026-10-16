@@ -26,6 +26,11 @@ type Target struct {
 // while the TUI drains it.
 const eventBufferSize = 256
 
+// stderrCapBytes bounds how much of the child's stderr is kept for run-error
+// messages (build failures and setup errors can be verbose). Anything beyond
+// the cap is discarded from the front, so the tail survives.
+const stderrCapBytes = 1 << 20
+
 // test2jsonEvent is the shape of one test2json stream event (the fields this
 // package consumes; unknown fields are ignored).
 type test2jsonEvent struct {
@@ -45,10 +50,13 @@ type test2jsonEvent struct {
 //
 // Validation errors (already running, no targets, empty package path,
 // canceled context) are returned synchronously; everything after that happens
-// asynchronously.
+// asynchronously. A missing `go` binary is detected asynchronously and
+// reported through a preceding EventRunError followed by EventRunFinished,
+// not as a returned error.
 //
-// Canceling ctx kills the whole `go test` process group; the run then drains
-// to a terminating EventRunFinished whose ExitErr is non-nil.
+// Canceling ctx kills the whole `go test` process group as soon as the
+// context is done (the kill runs concurrently with the stream reader); the
+// run then drains to a terminating EventRunFinished whose ExitErr is non-nil.
 func (r *Runner) Run(ctx context.Context, targets []Target) error {
 	if r == nil {
 		return fmt.Errorf("run: nil runner")
@@ -131,8 +139,8 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 	}
 
 	// Plain exec.Command (not CommandContext): cancellation is handled
-	// explicitly by waitAndKill, which kills the whole process group so the
-	// go tool's compile/test child processes die with it.
+	// explicitly below, which kills the whole process group so the go tool's
+	// compile/test child processes die with it.
 	cmd := exec.Command("go", args...)
 	cmd.Dir = r.workDir
 	// Setpgid puts the command in its own process group, the prerequisite for
@@ -143,30 +151,68 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 		r.waitAndFinish(fmt.Errorf("run: stdout pipe: %w", err))
 		return
 	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
+	stderr := &cappedWriter{buf: make([]byte, 0, 4096)}
+	cmd.Stderr = stderr
 
 	if err := cmd.Start(); err != nil {
 		r.waitAndFinish(fmt.Errorf("run: start go test: %w", err))
 		return
 	}
 
-	waitErr := r.stream(cmd, stdout)
-	waitErr = waitAndKill(ctx, cmd, waitErr)
+	// Cancellation watcher: kills the process group and force-closes stdout
+	// as soon as the context is done, without waiting for the stream reader.
+	// Force-closing stdout unblocks a child that stopped producing output
+	// (e.g. blocked on stdin) so the reader's Wait returns and the run cannot
+	// hang with the UI stuck in "running".
+	canceled := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		killProcessGroup(cmd)
+		_ = stdout.Close()
+		close(canceled)
+	}()
 
-	if ctx.Err() != nil {
-		// Cancellation: say why the run ended early.
+	waitErr := r.stream(cmd, stdout)
+
+	// Cancellation is decided from the watcher, not from ctx.Err() at this
+	// instant: whether the run ended because the user canceled is the same
+	// even if the process happened to exit a hair after the cancel request.
+	select {
+	case <-canceled:
 		r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: canceled: %w", ctx.Err())})
-	} else if waitErr != nil {
-		// A nonzero `go test` exit (failing tests) is a normal finished run:
-		// the failures already arrived as test events. Any stderr content
-		// (setup problems, build errors) is surfaced as a run error.
-		if stderrNote := strings.TrimSpace(stderr.String()); stderrNote != "" {
-			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: stderr: %s", stderrNote)})
+		waitErr = ctx.Err()
+	default:
+		if waitErr != nil {
+			// A nonzero `go test` exit (failing tests) is a normal finished
+			// run: the failures already arrived as test events. Any stderr
+			// content (setup problems, build errors) is surfaced as a run
+			// error.
+			if stderrNote := strings.TrimSpace(stderr.String()); stderrNote != "" {
+				r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: stderr: %s", stderrNote)})
+			}
 		}
 	}
 	r.waitAndFinish(waitErr)
 }
+
+// cappedWriter is a stderr sink bounded to stderrCapBytes: once the cap is
+// reached it keeps dropping bytes from the front so the tail of the output
+// (the most recent lines, closest to the actual failure) survives.
+type cappedWriter struct {
+	buf []byte
+}
+
+// Write appends p, keeping at most the last stderrCapBytes bytes.
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	if len(w.buf) > stderrCapBytes {
+		w.buf = w.buf[len(w.buf)-stderrCapBytes:]
+	}
+	return len(p), nil
+}
+
+// String returns the buffered content.
+func (w *cappedWriter) String() string { return string(w.buf) }
 
 // stream decodes the test2json stream from stdout, translating each decoded
 // event into Events on the channel, then waits for the command and returns
@@ -197,11 +243,15 @@ func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 	return cmd.Wait()
 }
 
-// send delivers ev to the events channel. It blocks while the buffer is full;
-// the consumer keeps draining the channel even after a cancellation, so the
-// reader goroutine does not deadlock.
+// send delivers ev to the events channel, never blocking: if the buffer is
+// full (a slow or stopped consumer) the event is dropped. Losing a status
+// event is preferable to a goroutine that is wedged forever; the terminal
+// EventRunFinished is still guaranteed to flip the runner back to idle.
 func (r *Runner) send(ev Event) {
-	r.events <- ev
+	select {
+	case r.events <- ev:
+	default:
+	}
 }
 
 // translateEvent maps one decoded test2json event to zero or more runner
@@ -209,21 +259,22 @@ func (r *Runner) send(ev Event) {
 //
 //   - run of a test -> EventTestStarted
 //   - pass/fail/skip of a test -> EventTestPassed/EventTestFailed/EventTestSkipped
-//   - pass/fail/skip of the package itself (empty Test) -> EventPackageDone
+//   - pass/fail/skip of the package itself (empty Test) -> nothing (dropped)
 //   - output with a Test field -> EventOutput
 //
 // The test2json Test field already carries the full subtest path
 // (TestParent/Sub) and is passed through as-is. Package-level output (empty
-// Test) is DROPPED: the TUI's output buffer shows test output only, and the
-// package-level bookkeeping (`=== RUN` lines and the `ok pkg 0.1s` summary)
-// would duplicate the statuses the test events already deliver.
+// Test) and package-level pass/fail are DROPPED: the TUI's output buffer shows
+// test output only, and the package-level bookkeeping (`=== RUN` lines and the
+// `ok pkg 0.1s` summary) would duplicate the statuses the test events already
+// deliver.
 func translateEvent(t2j *test2jsonEvent) []Event {
 	switch t2j.Action {
 	case "run":
 		return []Event{{Kind: EventTestStarted, Pkg: t2j.Package, Test: t2j.Test}}
 	case "pass", "fail", "skip":
 		if t2j.Test == "" {
-			return []Event{{Kind: EventPackageDone, Pkg: t2j.Package}}
+			return nil
 		}
 		var kind EventKind
 		switch t2j.Action {
@@ -237,7 +288,9 @@ func translateEvent(t2j *test2jsonEvent) []Event {
 		return []Event{{Kind: kind, Pkg: t2j.Package, Test: t2j.Test}}
 	case "output":
 		if t2j.Test != "" {
-			return []Event{{Kind: EventOutput, Pkg: t2j.Package, Test: t2j.Test, Line: strings.TrimSuffix(t2j.Output, "\n")}}
+			// TrimRight strips the trailing newline plus any carriage return
+			// (Windows line endings), so lines arrive clean on every OS.
+			return []Event{{Kind: EventOutput, Pkg: t2j.Package, Test: t2j.Test, Line: strings.TrimRight(t2j.Output, "\r\n")}}
 		}
 		// Package-level output: dropped per translateEvent's doc.
 		return nil
@@ -245,17 +298,4 @@ func translateEvent(t2j *test2jsonEvent) []Event {
 		// start/pause/cont bookkeeping and unrecognized actions: not consumed.
 		return nil
 	}
-}
-
-// waitAndKill kills the process group when ctx has been canceled. On unix
-// this SIGKILLs the group so the go tool and its compile/test children die
-// with it; on windows it kills the process. The stream reader calls cmd.Wait
-// once the pipe drains, so this function never calls Wait itself: it only
-// performs the kill and returns the original waitErr (the caller turns
-// cancellation into EventRunError and the terminating EventRunFinished).
-func waitAndKill(ctx context.Context, cmd *exec.Cmd, waitErr error) error {
-	if ctx.Err() != nil {
-		killProcessGroup(cmd)
-	}
-	return waitErr
 }

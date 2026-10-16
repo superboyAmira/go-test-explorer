@@ -248,24 +248,33 @@ func TestEventProcessingUpdatesTreeAndBuffer(t *testing.T) {
 	}
 }
 
-func TestEventRunFinishedResetsRunningAndIdle(t *testing.T) {
+func TestEventRunFinishedResetsRunningOnlyWhenCanceled(t *testing.T) {
 	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
 	// Force a running node as if a run was in progress.
 	m.tree.SetStatus("pkg1::TestA", tree.StatusRunning)
 	m.state = stateRunning
 
-	m.applyEvent(runner.Event{Kind: runner.EventTestPassed, Pkg: "pkg1", Test: "TestA"})
+	// A normally finished run (not user-canceled) leaves a mid-flight node
+	// Running: only a canceled run reverts in-flight nodes to NotRun.
 	m.applyEvent(runner.Event{Kind: runner.EventRunFinished})
-
 	if m.state != stateIdle {
 		t.Fatalf("state after RunFinished = %v, want idle", m.state)
 	}
-	// A node left Running (e.g. canceled run) reverts to NotRun; the passed one
-	// stays Passed.
-	m.tree.SetStatus("pkg1::TestA", tree.StatusRunning) // simulate still-running at finish
+	if got := m.tree.Find("pkg1::TestA").Status; got != tree.StatusRunning {
+		t.Fatalf("running test after a non-canceled finish = %v, want still Running", got)
+	}
+
+	// A user-canceled finish reverts Running nodes to NotRun.
+	m.tree.SetStatus("pkg1::TestA", tree.StatusRunning)
+	m.state = stateRunning
+	m.userCanceled = true
 	m.applyEvent(runner.Event{Kind: runner.EventRunFinished})
 	if got := m.tree.Find("pkg1::TestA").Status; got != tree.StatusNotRun {
-		t.Fatalf("running test after finish = %v, want NotRun", got)
+		t.Fatalf("running test after canceled finish = %v, want NotRun", got)
+	}
+	// userCanceled is consumed.
+	if m.userCanceled {
+		t.Fatal("userCanceled must be cleared after the finish handling")
 	}
 }
 
@@ -411,5 +420,89 @@ func TestUpdateDiscoveryPopulatesTree(t *testing.T) {
 	}
 	if m.tree.Cursor == nil || m.tree.Cursor.Name != "pkg1" {
 		t.Fatalf("cursor = %+v, want pkg1", m.tree.Cursor)
+	}
+}
+func TestEventForUnknownPackageAndTestIsNoop(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	nodesBefore := len(m.tree.VisibleNodes())
+
+	// An event for a package that discovery never produced must be a no-op:
+	// no orphan nodes, no panic.
+	m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "unknown/pkg", Test: "TestX"})
+	// An event with an empty package is dropped before any tree lookup.
+	m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "", Test: "TestX"})
+	// A top-level test name not present under a known package: the node does
+	// not exist and SetStatus is a no-op.
+	m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "pkg1", Test: "TestNotDiscovered"})
+
+	if got := len(m.tree.VisibleNodes()); got != nodesBefore {
+		t.Fatalf("visible nodes = %d, want %d (unknown events must not create nodes)", got, nodesBefore)
+	}
+	if m.tree.Find("unknown/pkg::TestX") != nil || m.tree.Find("pkg1::TestNotDiscovered") != nil {
+		t.Fatal("unknown test events created orphan nodes")
+	}
+	if m.tree.Find("pkg1::TestA").Status != tree.StatusNotRun {
+		t.Fatalf("existing node was mutated by an unrelated event")
+	}
+}
+
+func TestUpdateIgnoresUnknownKey(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.out.Append("seed")
+	cursorBefore := m.tree.Cursor
+	outBefore := m.out.Lines()
+
+	// An unmapped key must leave state, focus, cursor, tree and buffer
+	// untouched and return no command.
+	_, cmd := m.Update(runeKey('x'))
+	if cmd != nil {
+		t.Fatalf("unknown key returned command %v, want nil", cmd)
+	}
+	if m.focus != paneTree || m.state != stateIdle {
+		t.Fatalf("focus/state = %v/%v, want tree/idle (unchanged)", m.focus, m.state)
+	}
+	if m.tree.Cursor != cursorBefore {
+		t.Fatalf("cursor changed after an unknown key")
+	}
+	if m.out.Lines()[0] != outBefore[0] {
+		t.Fatalf("output buffer changed after an unknown key")
+	}
+}
+
+func TestEventRunErrorSetsStatusError(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+
+	m.applyEvent(runner.Event{Kind: runner.EventRunError, Err: errors.New("decode test2json stream")})
+	if m.err == nil || !strings.Contains(m.err.Error(), "decode test2json stream") {
+		t.Fatalf("m.err = %v, want the run error", m.err)
+	}
+
+	// A nil-Err variant must not panic.
+	m.applyEvent(runner.Event{Kind: runner.EventRunError})
+}
+
+func TestPageUpOnTreeScrollsOutputNotTree(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA", "TestB"}})
+	m.focus = paneTree
+	m.tree.ToggleExpand(m.tree.Cursor) // expand pkg1 so the tests are visible
+	cursorBefore := m.tree.Cursor
+	for i := 0; i < 20; i++ {
+		m.out.Append("line" + string(rune('a'+i%26)))
+	}
+	m.width, m.height = 60, 10
+	m.out.View(30, 8) // record a window height so pageSize is 7
+
+	_, cmd := m.Update(key(tea.KeyPgUp))
+	if cmd != nil {
+		t.Fatalf("PageUp returned command %v, want nil", cmd)
+	}
+	if m.focus != paneTree {
+		t.Fatalf("focus = %v, want tree (PageUp must not move focus)", m.focus)
+	}
+	if m.tree.Cursor != cursorBefore {
+		t.Fatalf("tree cursor moved on PageUp")
+	}
+	if m.out.Follow() {
+		t.Fatal("output buffer must leave follow mode on PageUp")
 	}
 }

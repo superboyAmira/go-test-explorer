@@ -60,20 +60,6 @@ const (
 	KindSubtest
 )
 
-// String returns a readable name for the node kind.
-func (k NodeKind) String() string {
-	switch k {
-	case KindPackage:
-		return "Package"
-	case KindTest:
-		return "Test"
-	case KindSubtest:
-		return "Subtest"
-	default:
-		return "Kind(?)"
-	}
-}
-
 // Node is a single node of the test tree.
 //
 // For test/subtest nodes, Status is set exactly by SetStatus on the node whose
@@ -99,8 +85,6 @@ type Node struct {
 	Parent *Node
 	// Children are the child nodes in display order.
 	Children []*Node
-	// Hidden, when true, excludes the node (and its subtree) from VisibleNodes.
-	Hidden bool
 }
 
 // Tree is the root of the test tree plus the current cursor position.
@@ -111,6 +95,10 @@ type Node struct {
 type Tree struct {
 	Root   *Node
 	Cursor *Node
+
+	// byID indexes every node by its ID for O(1) Find lookups. It is
+	// repopulated by SetPackages and kept in sync by InsertSubtest.
+	byID map[string]*Node
 }
 
 // New returns an empty tree with a synthetic visible root.
@@ -121,9 +109,6 @@ func New() *Tree {
 // separator joins ID segments. It is not a valid package path character.
 const separator = "::"
 
-// pkgID returns the node ID for a package node (the package import path).
-func pkgID(pkg string) string { return pkg }
-
 // testID returns the node ID for a test/subtest node of the given package.
 func testID(pkg, fullName string) string { return pkg + separator + fullName }
 
@@ -133,14 +118,16 @@ func testID(pkg, fullName string) string { return pkg + separator + fullName }
 func (t *Tree) SetPackages(pkgs []string, tests map[string][]string) {
 	t.Root = &Node{Kind: KindPackage, Name: "root", Expanded: true}
 	t.Cursor = nil
+	t.byID = map[string]*Node{}
 	for _, pkg := range pkgs {
 		pkgNode := &Node{
-			ID:      pkgID(pkg),
+			ID:      pkg,
 			Kind:    KindPackage,
 			Name:    pkg,
 			PkgPath: pkg,
 			Parent:  t.Root,
 		}
+		t.byID[pkgNode.ID] = pkgNode
 		for _, name := range tests[pkg] {
 			tn := &Node{
 				ID:       testID(pkg, name),
@@ -150,6 +137,7 @@ func (t *Tree) SetPackages(pkgs []string, tests map[string][]string) {
 				PkgPath:  pkg,
 				Parent:   pkgNode,
 			}
+			t.byID[tn.ID] = tn
 			pkgNode.Children = append(pkgNode.Children, tn)
 		}
 		t.Root.Children = append(t.Root.Children, pkgNode)
@@ -167,11 +155,13 @@ func (t *Tree) SetPackages(pkgs []string, tests map[string][]string) {
 // parentFullName is the full test-name path of the parent (e.g. "TestX" or
 // "TestX/a"), matching the FullName of an existing node. If the parent cannot
 // be resolved (or pkg is not present), nil is returned and nothing changes.
+// A name with no non-empty segments (e.g. "" or "/") is invalid: nil is
+// returned and nothing changes.
 func (t *Tree) InsertSubtest(pkg, parentFullName, name string) *Node {
-	if pkg == "" || name == "" {
+	if pkg == "" || name == "" || strings.Trim(name, "/") == "" {
 		return nil
 	}
-	pkgNode := t.Find(pkgID(pkg))
+	pkgNode := t.Find(pkg)
 	if pkgNode == nil {
 		return nil
 	}
@@ -209,6 +199,10 @@ func (t *Tree) InsertSubtest(pkg, parentFullName, name string) *Node {
 				PkgPath:  pkg,
 				Parent:   cur,
 			}
+			if t.byID == nil {
+				t.byID = map[string]*Node{}
+			}
+			t.byID[id] = child
 			cur.Children = append(cur.Children, child)
 		}
 		cur = child
@@ -225,36 +219,22 @@ func (t *Tree) SetStatus(id string, status Status) {
 }
 
 // Find returns the node with the exact ID, or nil if there is no such node.
+// Lookups are O(1) through the byID index maintained by SetPackages and
+// InsertSubtest.
 func (t *Tree) Find(id string) *Node {
-	if id == "" || t.Root == nil {
+	if id == "" || t.byID == nil {
 		return nil
 	}
-	var search func(n *Node) *Node
-	search = func(n *Node) *Node {
-		if n.ID == id {
-			return n
-		}
-		for _, c := range n.Children {
-			if r := search(c); r != nil {
-				return r
-			}
-		}
-		return nil
-	}
-	return search(t.Root)
+	return t.byID[id]
 }
 
 // VisibleNodes returns the flattened, depth-first list of nodes that should be
 // rendered, honoring each node's Expanded flag. The synthetic root is not
-// included; its package children are always visible. Hidden nodes (and their
-// subtrees) are skipped.
+// included; its package children are always visible.
 func (t *Tree) VisibleNodes() []*Node {
 	var out []*Node
 	var walk func(n *Node)
 	walk = func(n *Node) {
-		if n.Hidden {
-			return
-		}
 		out = append(out, n)
 		if !n.Expanded {
 			return
@@ -336,6 +316,20 @@ func (t *Tree) ResetToNotRun() {
 	walk(t.Root)
 }
 
+// forEachTest calls fn for every test/subtest node (KindTest/KindSubtest)
+// under n, depth-first. It is the shared walk of CountByStatus and StatusOf.
+func forEachTest(n *Node, fn func(*Node)) {
+	if n == nil {
+		return
+	}
+	for _, c := range n.Children {
+		if c.Kind == KindTest || c.Kind == KindSubtest {
+			fn(c)
+		}
+		forEachTest(c, fn)
+	}
+}
+
 // CountByStatus counts test and subtest nodes (KindTest/KindSubtest, i.e. all
 // nodes under package nodes, excluding package nodes themselves) by status.
 // Every status is present in the returned map. It powers the status bar
@@ -351,18 +345,7 @@ func (t *Tree) CountByStatus() map[Status]int {
 	if t.Root == nil {
 		return counts
 	}
-	var walk func(n *Node)
-	walk = func(n *Node) {
-		if n.Kind == KindTest || n.Kind == KindSubtest {
-			counts[n.Status]++
-		}
-		for _, c := range n.Children {
-			walk(c)
-		}
-	}
-	for _, c := range t.Root.Children {
-		walk(c)
-	}
+	forEachTest(t.Root, func(n *Node) { counts[n.Status]++ })
 	return counts
 }
 
@@ -386,28 +369,19 @@ func (t *Tree) StatusOf(n *Node) Status {
 	anyFailed := false
 	anyRunning := false
 	allTerminal := true
-	var walk func(x *Node)
-	walk = func(x *Node) {
-		if x.Kind == KindTest || x.Kind == KindSubtest {
-			hasTest = true
-			switch x.Status {
-			case StatusFailed:
-				anyFailed = true
-			case StatusRunning:
-				anyRunning = true
-			case StatusPassed, StatusSkipped:
-				// terminal; keeps allTerminal true
-			default: // StatusNotRun
-				allTerminal = false
-			}
+	forEachTest(n, func(x *Node) {
+		hasTest = true
+		switch x.Status {
+		case StatusFailed:
+			anyFailed = true
+		case StatusRunning:
+			anyRunning = true
+		case StatusPassed, StatusSkipped:
+			// terminal; keeps allTerminal true
+		default: // StatusNotRun
+			allTerminal = false
 		}
-		for _, c := range x.Children {
-			walk(c)
-		}
-	}
-	for _, c := range n.Children {
-		walk(c)
-	}
+	})
 	if anyFailed {
 		return StatusFailed
 	}

@@ -8,8 +8,7 @@ import tea "github.com/charmbracelet/bubbletea"
 type keyAction int
 
 const (
-	keyNone keyAction = iota
-	keyUp
+	keyUp keyAction = iota
 	keyDown
 	keyToggleExpand // left/right/space on a tree row
 	keyEnter

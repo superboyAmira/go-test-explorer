@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // trimRows splits a rendered pane into rows and trims trailing padding so tests
@@ -52,7 +54,7 @@ func TestOutputBufferFollowEmptyPadsBlank(t *testing.T) {
 func TestOutputBufferPageUpFreezesFollow(t *testing.T) {
 	b := newOutputBuffer()
 	for i := 0; i < 10; i++ {
-		b.Append("L" + itoa(i))
+		b.Append("L" + strconv.Itoa(i))
 	}
 	b.View(20, 4) // record window height 4; pageSize = 3
 
@@ -76,7 +78,7 @@ func TestOutputBufferPageUpFreezesFollow(t *testing.T) {
 func TestOutputBufferPageDownResumesFollowAtBottom(t *testing.T) {
 	b := newOutputBuffer()
 	for i := 0; i < 10; i++ {
-		b.Append("L" + itoa(i))
+		b.Append("L" + strconv.Itoa(i))
 	}
 	b.View(20, 4)
 
@@ -93,7 +95,7 @@ func TestOutputBufferPageDownResumesFollowAtBottom(t *testing.T) {
 func TestOutputBufferPageUpClampsToTop(t *testing.T) {
 	b := newOutputBuffer()
 	for i := 0; i < 5; i++ {
-		b.Append("L" + itoa(i))
+		b.Append("L" + strconv.Itoa(i))
 	}
 	b.View(20, 2) // pageSize = 1
 
@@ -108,7 +110,7 @@ func TestOutputBufferPageUpClampsToTop(t *testing.T) {
 func TestOutputBufferResetClearsAndReturnsToFollow(t *testing.T) {
 	b := newOutputBuffer()
 	for i := 0; i < 10; i++ {
-		b.Append("L" + itoa(i))
+		b.Append("L" + strconv.Itoa(i))
 	}
 	b.View(20, 4)
 	b.PageUp()
@@ -171,5 +173,45 @@ func assertStrings(t *testing.T, got, want []string) {
 		if got[i] != want[i] {
 			t.Fatalf("row %d = %q, want %q\n got %q\nwant %q", i, got[i], want[i], got, want)
 		}
+	}
+}
+func TestOutputBufferPageUpEdges(t *testing.T) {
+	// PageUp on an empty buffer: scroll stays clamped to 0, rendering two
+	// blank rows, and the buffer is usable afterwards.
+	b := newOutputBuffer()
+	b.View(10, 2)
+	b.PageUp()
+	got := trimRows(b.View(10, 2))
+	if len(got) != 2 || got[0] != "" || got[1] != "" {
+		t.Fatalf("empty buffer after PageUp rows = %q, want two blank", got)
+	}
+
+	// A window resize between Appends changes the follow window.
+	b.Append("only")
+	got = trimRows(b.View(10, 3)) // height 3 > 1 line: window shows the one line
+	if len(got) != 3 || got[0] != "only" {
+		t.Fatalf("height-3 view = %q, want only plus two blanks", got)
+	}
+	b.Append("second")
+	got = trimRows(b.View(10, 2)) // smaller window, still following
+	assertStrings(t, got, []string{"only", "second"})
+}
+
+func TestOutputBufferViewTruncationAtRuneBoundary(t *testing.T) {
+	// A multi-byte line truncated mid-rune must not render a replacement
+	// character: the cut backs up to the last full rune.
+	b := newOutputBuffer()
+	b.Append("тест") // 8 bytes: each rune is 2 bytes
+	rendered := b.View(5, 1) // 5 is not a rune boundary
+	row := strings.Split(rendered, "\n")[0]
+	if strings.ContainsRune(row, '�') {
+		t.Fatalf("view at width 5 split a rune: %q", row)
+	}
+	if len(row) > 5 {
+		t.Fatalf("row width = %d, want <= 5", len(row))
+	}
+	// The visible prefix must be valid UTF-8.
+	if !utf8.ValidString(row) {
+		t.Fatalf("row is not valid UTF-8: %q", row)
 	}
 }

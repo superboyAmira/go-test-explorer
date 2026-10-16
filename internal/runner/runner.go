@@ -6,6 +6,7 @@ package runner
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 )
 
@@ -22,9 +23,14 @@ type Runner struct {
 }
 
 // New returns a Runner that executes go test in workDir. workDir is the root
-// of the module under test (may be relative). The events channel is created
-// here; Discover and Run share it.
+// of the module under test; a relative workDir is resolved to an absolute
+// path here so discovery and runs always target the same directory even if
+// the process cwd changes later. The events channel is created here; Discover
+// and Run share it.
 func New(workDir string) *Runner {
+	if abs, err := filepath.Abs(workDir); err == nil {
+		workDir = abs
+	}
 	return &Runner{
 		workDir: workDir,
 		events:  make(chan Event, eventBufferSize),
@@ -69,11 +75,11 @@ func (r *Runner) waitAndFinish(exitErr error) {
 	r.mu.Lock()
 	r.running = false
 	r.mu.Unlock()
-	r.events <- Event{Kind: EventRunFinished, ExitErr: exitErr}
-}
-
-// Discover package-level wrapper kept for the plan's Task 1 signature; the
-// method on *Runner is the primary entry point and resolves dir explicitly.
-func Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, err error) {
-	return discover(ctx, dir)
+	select {
+	case r.events <- Event{Kind: EventRunFinished, ExitErr: exitErr}:
+	// If the consumer stopped reading, drop the terminator rather than
+	// blocking forever: the run is already marked finished above, so the
+	// runner is usable again (a new Run drains fresh events).
+	default:
+	}
 }

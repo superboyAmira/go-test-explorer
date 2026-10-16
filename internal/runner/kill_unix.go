@@ -19,7 +19,9 @@ func setPgid(cmd *exec.Cmd) {
 
 // killProcessGroup SIGKILLs the command's process group, killing the go tool
 // and every child process it spawned (compiles, test binaries). Must be
-// called after cmd.Start; safe to call again.
+// called after cmd.Start; safe to call again. Errors are tolerated: ESRCH
+// (already gone) and EPERM (no longer in the group) both mean the group is
+// effectively dead.
 func killProcessGroup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
@@ -27,7 +29,4 @@ func killProcessGroup(cmd *exec.Cmd) {
 	// Negative pid targets the process group with pgid == pid, which setPgid
 	// arranged to be the command's own pid.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	// Belt and braces: kill the process itself in case the group kill raced
-	// with the process leaving the group.
-	_ = cmd.Process.Kill()
 }

@@ -23,7 +23,7 @@ func fixtureDir(t *testing.T, parts ...string) string {
 }
 
 func TestDiscoverFixtureModule(t *testing.T) {
-	pkgs, tests, err := Discover(context.Background(), fixtureDir(t))
+	pkgs, tests, err := New("").Discover(context.Background(), fixtureDir(t))
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
@@ -78,10 +78,10 @@ func TestDiscoverFixtureModule(t *testing.T) {
 func TestDiscoverEmptyModule(t *testing.T) {
 	// A module with no tests at all is not an error: empty results.
 	empty := t.TempDir()
-	writeFile(t, filepath.Join(empty, "go.mod"), "module example.com/empty\n\ngo 1.27.1\n")
+	writeFile(t, filepath.Join(empty, "go.mod"), "module example.com/empty\n\ngo 1.21\n")
 	writeFile(t, filepath.Join(empty, "main.go"), "package main\n\nfunc main() {}\n")
 
-	pkgs, tests, err := Discover(context.Background(), empty)
+	pkgs, tests, err := New("").Discover(context.Background(), empty)
 	if err != nil {
 		t.Fatalf("Discover on module without tests: %v", err)
 	}
@@ -96,14 +96,16 @@ func TestDiscoverEmptyModule(t *testing.T) {
 	}
 }
 
+// TestDiscoverMissingDir: a dir that does not exist makes `go test -list`
+// fail (Start chdir error) and Discover must report it.
 func TestDiscoverMissingDir(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	_, _, err := Discover(context.Background(), missing)
+	_, _, err := New("").Discover(context.Background(), missing)
 	if err == nil {
 		t.Fatal("Discover on missing dir must fail")
 	}
-	if !strings.Contains(err.Error(), missing) {
-		t.Errorf("error %q does not mention dir %q", err, missing)
+	if !strings.Contains(err.Error(), "no such file") {
+		t.Errorf("error %q does not mention the missing directory", err)
 	}
 }
 
@@ -113,7 +115,7 @@ func TestDiscoverDirWithoutModule(t *testing.T) {
 	plain := t.TempDir()
 	writeFile(t, filepath.Join(plain, "x.txt"), "hello\n")
 
-	_, _, err := Discover(context.Background(), plain)
+	_, _, err := New("").Discover(context.Background(), plain)
 	if err == nil {
 		t.Fatal("Discover on dir without a module must fail")
 	}
@@ -126,7 +128,7 @@ func TestDiscoverCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err := Discover(ctx, fixtureDir(t))
+	_, _, err := New("").Discover(ctx, fixtureDir(t))
 	if err == nil {
 		t.Fatal("Discover with canceled context must fail")
 	}

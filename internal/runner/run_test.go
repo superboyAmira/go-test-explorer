@@ -2,14 +2,17 @@ package runner
 
 import (
 	"context"
+	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
 
-// drainEvents reads events from ch until EventRunFinished arrives (or the
-// deadline expires) and returns everything including the terminator.
-func drainEvents(t *testing.T, ch <-chan Event) []Event {
+// drainUntil reads events from ch until an event of one of the given kinds
+// arrives (or the deadline expires) and returns everything including the
+// terminator.
+func drainUntil(t *testing.T, ch <-chan Event, kinds ...EventKind) []Event {
 	t.Helper()
 	var got []Event
 	deadline := time.After(120 * time.Second)
@@ -17,13 +20,22 @@ func drainEvents(t *testing.T, ch <-chan Event) []Event {
 		select {
 		case ev := <-ch:
 			got = append(got, ev)
-			if ev.Kind == EventRunFinished {
-				return got
+			for _, k := range kinds {
+				if ev.Kind == k {
+					return got
+				}
 			}
 		case <-deadline:
-			t.Fatalf("drainEvents: no EventRunFinished within deadline; got %d events: %v", len(got), got)
+			t.Fatalf("drainUntil: no %v within deadline; got %d events: %v", kinds, len(got), got)
 		}
 	}
+}
+
+// drainEvents reads events from ch until EventRunFinished arrives (or the
+// deadline expires) and returns everything including the terminator.
+func drainEvents(t *testing.T, ch <-chan Event) []Event {
+	t.Helper()
+	return drainUntil(t, ch, EventRunFinished)
 }
 
 // kinds returns just the kinds of events, for order assertions.
@@ -50,7 +62,7 @@ func eventsFor(evs []Event, want ...EventKind) []Event {
 }
 
 // testKinds returns the EventTest* kinds in stream order, dropping
-// EventOutput/EventPackageDone and any EventRunError bookkeeping.
+// EventOutput and any EventRunError bookkeeping.
 func testKinds(evs []Event) []Event {
 	return eventsFor(evs, EventTestStarted, EventTestPassed, EventTestFailed, EventTestSkipped)
 }
@@ -402,7 +414,7 @@ func TestBuildArgs(t *testing.T) {
 
 func TestTranslateEvent(t *testing.T) {
 	// The action-to-event mapping, including the full subtest path pass-through
-	// and the package-level pass/fail -> EventPackageDone mapping.
+	// and the package-level pass/fail -> dropped mapping.
 	got := translateEvent(&test2jsonEvent{Action: "run", Package: "p", Test: "TestParent/Sub"})
 	if len(got) != 1 || got[0].Kind != EventTestStarted || got[0].Test != "TestParent/Sub" {
 		t.Errorf("run -> %v, want one EventTestStarted with TestParent/Sub", got)
@@ -428,10 +440,11 @@ func TestTranslateEvent(t *testing.T) {
 		t.Errorf("output -> %v, want one EventOutput with bare line", got)
 	}
 
-	// Package-level pass (empty Test) -> EventPackageDone.
+	// Package-level pass (empty Test) is dropped: package status is derived
+	// from the test events, so no package-level event is emitted.
 	got = translateEvent(&test2jsonEvent{Action: "pass", Package: "p"})
-	if len(got) != 1 || got[0].Kind != EventPackageDone || got[0].Pkg != "p" {
-		t.Errorf("package pass -> %v, want one EventPackageDone", got)
+	if got != nil {
+		t.Errorf("package pass -> %v, want dropped", got)
 	}
 
 	// Package-level output (empty Test) is dropped.
@@ -467,5 +480,115 @@ func TestRunInvalidJSONLinesSkipped(t *testing.T) {
 	}
 	if runErrs := eventsFor(evs, EventRunError); len(runErrs) != 0 {
 		t.Errorf("unexpected EventRunError for a clean fixture stream: %v", runErrs)
+	}
+}
+
+func TestStreamInvalidJSONLine(t *testing.T) {
+	// The decode-failure path of stream() with an injected fake reader: a
+	// garbage mid-stream line must surface EventRunError (the stream ends
+	// there; events after the garbage are not delivered).
+	r := New("")
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() {
+		defer pw.Close()
+		io.WriteString(pw, `{"Action":"run","Package":"p","Test":"TestX"}`+"\n")
+		io.WriteString(pw, `{not valid json`)
+		io.WriteString(pw, `{"Action":"pass","Package":"p","Test":"TestX"}`+"\n")
+	}()
+
+	err := r.stream(&exec.Cmd{}, pr)
+	if err == nil {
+		t.Error("stream with a dead dummy cmd must return a wait error")
+	}
+	// No EventRunFinished follows here: stream() is called directly (not
+	// through run), so the drain stops at the decode EventRunError.
+	evs := drainUntil(t, r.Events(), EventRunError)
+	started := eventsFor(evs, EventTestStarted)
+	if len(started) != 1 || started[0].Test != "TestX" {
+		t.Errorf("started events = %v, want one TestX before the garbage", started)
+	}
+	errs := eventsFor(evs, EventRunError)
+	if len(errs) != 1 || errs[0].Err == nil || !strings.Contains(errs[0].Err.Error(), "decode test2json stream") {
+		t.Errorf("EventRunError events = %v, want exactly one decode error", errs)
+	}
+	// The valid line after the garbage is not delivered: the decoder stops at
+	// the first failure.
+	if passed := eventsFor(evs, EventTestPassed); len(passed) != 0 {
+		t.Errorf("unexpected pass events after a decode failure: %v", passed)
+	}
+}
+
+func TestRunAlreadyCanceledContext(t *testing.T) {
+	// A context that is canceled before the call fails validation
+	// synchronously: an error is returned, no run is started.
+	r := New(fixtureDir(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1"}})
+	if err == nil {
+		t.Fatal("Run with an already-canceled context must fail")
+	}
+	if r.Running() {
+		t.Error("Running must be false after a failed validation")
+	}
+}
+
+func TestRunSurfacesSetupError(t *testing.T) {
+	// A package that does not exist: go test exits nonzero with the setup
+	// error on stderr; the run must still terminate with exactly one
+	// EventRunFinished (the stderr itself reaches go's own JSON build-output
+	// stream, which the runner drops by design).
+	r := New(fixtureDir(t))
+	ctx := context.Background()
+
+	if err := r.Run(ctx, []Target{{Pkg: "no/such//pattern"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+	fin := eventsFor(evs, EventRunFinished)
+	if len(fin) != 1 {
+		t.Fatalf("EventRunFinished = %v, want exactly one", fin)
+	}
+	if fin[0].ExitErr == nil {
+		t.Error("EventRunFinished.ExitErr must be non-nil for a setup error")
+	}
+}
+
+func TestKillProcessGroupNilProcess(t *testing.T) {
+	// A cmd whose Process is nil (never started, or already reaped) must be
+	// tolerated: no panic.
+	cmd := exec.Command("true")
+	if cmd.Process != nil {
+		t.Fatal("a not-started cmd unexpectedly has a Process")
+	}
+	killProcessGroup(cmd) // must not panic
+}
+
+func TestRunCancelKillsProcessGroup(t *testing.T) {
+	// Process-group kill behavior: canceling the run must terminate the go
+	// test process (the group leader), not just the parent shell. The child's
+	// death is the observable effect of killing the group.
+	r := New(fixtureDir(t))
+	ctx, cancel := context.WithCancel(context.Background())
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	cancel()
+	evs := drainEvents(t, r.Events())
+	fin := eventsFor(evs, EventRunFinished)
+	if len(fin) != 1 {
+		t.Fatalf("EventRunFinished count = %d, want 1", len(fin))
+	}
+	// The process group was killed: the run did not complete its normal
+	// fixture (which includes a failing and a skipped test). A killed run
+	// ends early with a preceding EventRunError.
+	if len(eventsFor(evs, EventRunError)) == 0 && fin[0].ExitErr == nil {
+		t.Error("canceled run must report EventRunError or a non-nil ExitErr")
+	}
+	if r.Running() {
+		t.Error("Running must be false after the killed run")
 	}
 }

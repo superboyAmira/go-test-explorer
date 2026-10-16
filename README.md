@@ -19,7 +19,7 @@ what is not yet included.
 
 ### From source
 
-Requires Go 1.22 or newer.
+Requires Go 1.27 or newer (see `go.mod`).
 
 ```sh
 go install gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/cmd/go-test-explorer@latest
@@ -39,7 +39,7 @@ Run the tool from the root of any Go module (the directory containing
 `go.mod`). `go build`, `go vet` and `go test` must be on your `PATH`.
 
 ```sh
-go-test-explorer           # discover and explore the module in the current directory
+go-test-explorer           # discover and explore the module in the current working directory
 go-test-explorer -dir ./mod # explore the module rooted at ./mod
 go-test-explorer --version  # print the version and exit
 ```
@@ -49,8 +49,8 @@ the package/test tree. Packages without test files are omitted. The first
 package is selected.
 
 - Press `enter` on a node to run it: a single test, one subtest (including a
-  nested `a/b` chain), all tests in a package, or the whole module (on the
-  root). Output streams into the right pane in real time.
+  nested `a/b` chain), or all tests in a package. Press `r` to run the whole
+  module. Output streams into the right pane in real time.
 - While a run is in progress `r` and `enter` are ignored; press `esc` or
   `ctrl+c` to cancel it.
 
@@ -94,7 +94,7 @@ else Not run.
 | `↑` / `k`           | Move the selection up                             |
 | `↓` / `j`           | Move the selection down                           |
 | `←` / `→` / `space` | Expand / collapse the selected node               |
-| `enter`             | Run the selected test, subtest, package or all    |
+| `enter`             | Run the selected test, subtest or package; ignored while a run is in progress |
 | `tab`               | Toggle focus between the tree and output panes    |
 | `r`                 | Run the whole module                              |
 | `pgup` / `pgdown`   | Scroll the output pane                            |

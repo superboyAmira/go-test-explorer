@@ -3,8 +3,10 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -14,10 +16,20 @@ import (
 
 // Init kicks off the initial discovery command: `go test -list '.*' ./...`
 // runs in a cmd (so the UI never blocks), and its result arrives as a
-// discoveryMsg.
+// discoveryMsg. A 30-second deadline bounds the call: a slow or stalled go
+// toolchain surfaces a discovery error instead of leaving an empty tree
+// forever.
+const discoveryTimeout = 30 * time.Second
+
 func (m *Model) Init() tea.Cmd {
+	r := m.runner
 	return func() tea.Msg {
-		pkgs, tests, err := m.runner.Discover(context.Background(), "")
+		ctx, cancel := context.WithTimeout(context.Background(), discoveryTimeout)
+		defer cancel()
+		pkgs, tests, err := r.Discover(ctx, "")
+		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return discoveryMsg{err: fmt.Errorf("tui: discovery timed out after %s: %w", discoveryTimeout, err)}
+		}
 		return discoveryMsg{pkgs: pkgs, tests: tests, err: err}
 	}
 }
@@ -84,11 +96,13 @@ func (m *Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case keyEsc:
 		if m.state == stateRunning && m.cancel != nil {
 			m.cancel()
+			m.userCanceled = true
 		}
 		// Esc when idle is a no-op: never quit the app accidentally.
 	case keyCtrlC:
 		if m.state == stateRunning && m.cancel != nil {
 			m.cancel()
+			m.userCanceled = true
 		} else {
 			return m, tea.Quit
 		}
@@ -143,17 +157,22 @@ func waitForActivity(ch <-chan runner.Event) tea.Cmd {
 // runNode starts a run for the target(s) derived from n. It marks the affected
 // nodes Running, clears the output buffer for the new run, and returns the
 // command that starts the run. Repeated runs are blocked by the caller (Enter
-// and r are ignored unless the state is idle).
+// and r are ignored unless the state is idle). The returned command captures
+// only immutable inputs (the runner, the targets, the cancel pair) rather
+// than the Model: bubbletea runs commands on separate goroutines, where
+// reading Model fields would race Update.
 func (m *Model) runNode(n *tree.Node) tea.Cmd {
 	targets := m.targetsFor(n)
 	m.markRunning(n)
 	m.out.Reset()
 	m.err = nil
 	m.state = stateRunning
+	m.userCanceled = false
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
+	r := m.runner
 	return func() tea.Msg {
-		if err := m.runner.Run(ctx, targets); err != nil {
+		if err := r.Run(ctx, targets); err != nil {
 			cancel()
 			return runErrMsg{err: err}
 		}
@@ -167,7 +186,7 @@ func (m *Model) runAll() tea.Cmd {
 }
 
 // targetsFor builds the runner.Target list for a tree node following the
-// "Точечный запуск" rules:
+// "targeted run" rules:
 //   - a test:      `^(Test)$`
 //   - a subtest:   `^(Test)$/^(sub)$/^(a)$` (each segment QuoteMeta'd)
 //   - a package:   `^(T1|T2|...)$` (union of its top-level test names)
@@ -183,9 +202,10 @@ func (m *Model) targetsFor(n *tree.Node) []runner.Target {
 		return []runner.Target{{Pkg: n.PkgPath, Run: singleRun(n.Name)}}
 	case tree.KindSubtest:
 		return []runner.Target{{Pkg: n.PkgPath, Run: subtestRun(n.FullName)}}
-	default:
-		return []runner.Target{{Pkg: "./...", Run: ""}}
 	}
+	// n.Kind has only the three values above; the root and nil cases are
+	// handled before the switch, so this is defensive and unreachable.
+	return []runner.Target{{Pkg: "./...", Run: ""}}
 }
 
 // markRunning flips the affected nodes to Running, mirroring the targets that
@@ -236,19 +256,22 @@ func (m *Model) applyEvent(ev runner.Event) {
 		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), tree.StatusSkipped)
 	case runner.EventOutput:
 		m.out.Append(ev.Line)
-	case runner.EventPackageDone:
-		// Package status is derived on demand from its tests; nothing to store.
 	case runner.EventRunError:
+		// One surface: the status bar shows the error via m.err. Appending the
+		// same text to the output buffer too would print it twice.
 		if ev.Err != nil {
 			m.err = ev.Err
 		}
-		m.out.Append("run: " + errString(ev.Err))
 	case runner.EventRunFinished:
-		// Any test still marked Running belongs to a canceled run: return those
-		// nodes to NotRun. Terminal statuses are left untouched.
-		m.tree.ResetToNotRun()
+		// Only a user-canceled run reverts in-flight Running nodes to NotRun;
+		// a finished (even failed) run leaves whatever statuses the events
+		// delivered untouched.
+		if m.userCanceled {
+			m.tree.ResetToNotRun()
+		}
 		m.state = stateIdle
 		m.cancel = nil
+		m.userCanceled = false
 	}
 }
 
@@ -298,7 +321,8 @@ func subtestRun(full string) string {
 
 // unionRun returns `^(T1|T2|...)$` for a package node, the union of its
 // top-level test names, each QuoteMeta'd. A package with no tests yields an
-// empty Run (which means "all", i.e. no -run flag).
+// empty Run; this only happens for undiscovered packages (discovery omits
+// packages without tests), and means "no -run flag" for the runner.
 func unionRun(n *tree.Node) string {
 	var names []string
 	for _, c := range n.Children {
@@ -310,12 +334,4 @@ func unionRun(n *tree.Node) string {
 		return ""
 	}
 	return "^(" + strings.Join(names, "|") + ")$"
-}
-
-// errString renders an error for the output buffer, tolerating a nil error.
-func errString(err error) string {
-	if err == nil {
-		return "unknown error"
-	}
-	return err.Error()
 }

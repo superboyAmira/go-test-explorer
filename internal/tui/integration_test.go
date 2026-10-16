@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/runner"
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
@@ -55,13 +56,17 @@ func runToCompletion(t *testing.T, m *Model) {
 		t.Fatalf("run command returned %T, want runStartedMsg", msg)
 	}
 	for {
-		ev, ok := <-m.runner.Events()
-		if !ok {
-			t.Fatal("events channel closed unexpectedly")
-		}
-		m.Update(eventMsg{ev: ev})
-		if m.state == stateIdle {
-			return
+		select {
+		case ev, ok := <-m.runner.Events():
+			if !ok {
+				t.Fatal("events channel closed unexpectedly")
+			}
+			m.Update(eventMsg{ev: ev})
+			if m.state == stateIdle {
+				return
+			}
+		case <-time.After(120 * time.Second):
+			t.Fatal("runToCompletion: no terminating EventRunFinished within 120s; run events were dropped")
 		}
 	}
 }
@@ -155,6 +160,7 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 	if m.cancel == nil {
 		t.Fatal("cancel is nil while running; abort would be a no-op")
 	}
+	m.userCanceled = true
 	m.cancel()
 
 	// Drain until the terminating EventRunFinished flips the state to idle.

@@ -21,18 +21,14 @@ const (
 	// EventOutput maps to a test2json "output" action that belongs to a test
 	// (its Test field is set); see translateEvent for package-level output.
 	EventOutput
-	// EventPackageDone maps to the test2json "pass"/"fail" action of the
-	// package itself (its Test field is empty but the action is pass/fail and
-	// the earlier package-level test events have finished); the package
-	// finished running.
-	EventPackageDone
 	// EventRunFinished is sent exactly once at the end of a run, whether the
 	// `go test` process succeeded, failed or was canceled; ExitErr carries
 	// the process wait error (nil on success).
 	EventRunFinished
 	// EventRunError is sent on a stream-level failure (the test2json stream
-	// could not be read or decoded); Err carries the cause. It is followed by
-	// EventRunFinished with the underlying process error.
+	// could not be read or decoded), on a canceled run, or on a nonzero exit
+	// that produced stderr (build/setup errors). Err carries the cause. It is
+	// followed by EventRunFinished with the underlying process error.
 	EventRunError
 )
 
@@ -50,8 +46,6 @@ func (k EventKind) String() string {
 		return "TestSkipped"
 	case EventOutput:
 		return "Output"
-	case EventPackageDone:
-		return "PackageDone"
 	case EventRunFinished:
 		return "RunFinished"
 	case EventRunError:
@@ -71,7 +65,7 @@ type Event struct {
 	Pkg string
 	// Test is the full test name including all parent subtest names joined by
 	// "/", e.g. TestParent/Sub, passed through from the test2json Test field
-	// as-is. Empty for package-level events (EventPackageDone).
+	// as-is.
 	Test string
 	// Line is one output line (with its trailing newline stripped) for
 	// EventOutput.
