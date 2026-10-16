@@ -32,13 +32,32 @@ func fixtureDir(t *testing.T) string {
 // fixtureModel builds a Model backed by a real runner on the fixture module and
 // runs Init's discovery command, feeding the result through Update so the tree
 // is populated exactly as it is on a real launch. No terminal is required.
+// Init now returns a batch (discovery + loading spinner); the discovery cmd is
+// extracted from it and executed, while the inert spinner cmd is skipped.
 func fixtureModel(t *testing.T) *Model {
 	t.Helper()
 	m := New(runner.New(fixtureDir(t)))
 	msg := m.Init()()
-	dm, ok := msg.(discoveryMsg)
-	if !ok {
-		t.Fatalf("Init returned %T, want discoveryMsg", msg)
+
+	var dm discoveryMsg
+	switch v := msg.(type) {
+	case discoveryMsg:
+		dm = v
+	case tea.BatchMsg:
+		var found bool
+		for _, c := range v {
+			res := c()
+			if cand, ok := res.(discoveryMsg); ok {
+				dm = cand
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("Init batch contained no discoveryMsg")
+		}
+	default:
+		t.Fatalf("Init returned %T, want discoveryMsg or batch", msg)
 	}
 	m.Update(dm)
 	return m

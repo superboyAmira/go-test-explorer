@@ -43,6 +43,21 @@ type Model struct {
 	// and kept so the cursor stays visible by ensureCursorVisible.
 	treeScroll int
 
+	// module is the module path returned by discovery (`go list -m`). The tree
+	// pane strips it from package labels so the sidebar shows module-relative
+	// paths (e.g. "internal/tui") instead of full import paths. Empty until
+	// discovery completes.
+	module string
+
+	// discovering is true from startup until discoveryMsg arrives. While true
+	// the tree pane shows an animated "discovering tests" indicator instead of
+	// an empty list.
+	discovering bool
+
+	// spinnerFrame advances each tick (spinInterval) and picks the current
+	// frame of the loading spinner rendered while discovering.
+	spinnerFrame int
+
 	// cancel is non-nil while a run is in progress; calling it kills the
 	// current `go test` process group.
 	cancel context.CancelFunc
@@ -69,11 +84,12 @@ func New(r *runner.Runner) *Model {
 		panic("tui.New: nil runner")
 	}
 	return &Model{
-		tree:   tree.New(),
-		runner: r,
-		out:    newOutputBuffer(),
-		state:  stateIdle,
-		focus:  paneTree,
+		tree:        tree.New(),
+		runner:      r,
+		out:         newOutputBuffer(),
+		state:       stateIdle,
+		focus:       paneTree,
+		discovering: true,
 	}
 }
 
@@ -82,9 +98,10 @@ func New(r *runner.Runner) *Model {
 
 // discoveryMsg carries the result of the Init discovery command.
 type discoveryMsg struct {
-	pkgs  []string
-	tests map[string][]string
-	err   error
+	pkgs   []string
+	tests  map[string][]string
+	module string
+	err    error
 }
 
 // runStartedMsg is sent once a Run has been accepted (the async event stream

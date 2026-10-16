@@ -69,6 +69,15 @@ func dim(s string) string {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(colDim)).Render(s)
 }
 
+// spinnerFrames is the animation cycle for the "discovering tests" indicator.
+// A single braille spinner is drawn dimly next to the label.
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// spinnerStyle renders a spinner frame in the muted gray used for hints.
+func spinnerStyle(s string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(colRunning)).Render(s)
+}
+
 // padLine pads s with spaces to width. It pads only; callers truncate first
 // (truncateRune in view.go), so a longer input is returned unchanged.
 // width<=0 returns an empty string.

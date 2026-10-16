@@ -78,7 +78,9 @@ func goBinary() error {
 
 // Discover runs `go test -list '.*' ./...` in dir and returns the sorted list
 // of package import paths that have tests, plus a map from each package path
-// to its top-level test names, sorted.
+// to its top-level test names, sorted, and the module path (from `go list -m`).
+// The module path is the prefix under which every package lives; the TUI
+// strips it from package labels so the tree shows module-relative paths.
 //
 // Packages without test files are omitted from both the list and the map.
 // A module with no tests at all is not an error: it yields empty results.
@@ -87,7 +89,7 @@ func goBinary() error {
 // package's test files fail to build), the whole call returns an error and
 // no partial results are reported; the build errors reach the caller through
 // the error's stderr content.
-func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, err error) {
+func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, module string, err error) {
 	if dir == "" {
 		dir = r.workDir
 	}

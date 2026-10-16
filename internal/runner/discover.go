@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
@@ -14,32 +15,63 @@ import (
 // package matched by ./....
 const listPattern = ".*"
 
+// modulePath returns the main module path of the module rooted at dir, by
+// running `go list -m`. The trailing newline is stripped; the module path is
+// the prefix that Discovery strips from package import paths so the TUI can
+// show module-relative package labels (e.g. "internal/tui" instead of the
+// full "gitlab.wildberries.ru/.../go-test-explorer/internal/tui").
+func modulePath(ctx context.Context, dir string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "list", "-m")
+	cmd.Dir = dir
+	var out bytes.Buffer
+	var stderr strings.Builder
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("go list -m canceled: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("go list -m: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
 // discover implements Discover. It is split out so Discover keeps a
 // named-result signature for documentation while the implementation stays
 // free to return early.
-func discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, err error) {
+//
+// module is the main module path (from `go list -m`), resolved before the
+// test list so a directory that is not a module fails fast without spawning
+// the -list process. It is returned even or empty when there are no packages.
+func discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, module string, err error) {
 	if dir == "" {
-		return nil, nil, fmt.Errorf("discover: dir is empty")
+		return nil, nil, "", fmt.Errorf("discover: dir is empty")
 	}
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("discover: resolve dir %q: %w", dir, err)
+		return nil, nil, "", fmt.Errorf("discover: resolve dir %q: %w", dir, err)
 	}
 	if err := goBinary(); err != nil {
-		return nil, nil, fmt.Errorf("discover: %w", err)
+		return nil, nil, "", fmt.Errorf("discover: %w", err)
+	}
+
+	// Resolve the module path first: a non-module dir fails here, before the -list
+	// process is spawned, and the module path is needed to shorten labels.
+	if module, err = modulePath(ctx, absDir); err != nil {
+		return nil, nil, "", fmt.Errorf("discover: %w", err)
 	}
 
 	cmd := exec.CommandContext(ctx, "go", "test", "-list", listPattern, "./...")
 	cmd.Dir = absDir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, fmt.Errorf("discover: stdout pipe: %w", err)
+		return nil, nil, module, fmt.Errorf("discover: stdout pipe: %w", err)
 	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("discover: start go test: %w", err)
+		return nil, nil, module, fmt.Errorf("discover: start go test: %w", err)
 	}
 
 	scan := bufio.NewScanner(stdout)
@@ -49,14 +81,14 @@ func discover(ctx context.Context, dir string) (pkgs []string, tests map[string]
 	if scanErr := scan.Err(); scanErr != nil {
 		// Drain the process before reporting; stderr content is included below.
 		_ = cmd.Wait()
-		return nil, nil, fmt.Errorf("discover: read go test stdout: %w; stderr: %s", scanErr, strings.TrimSpace(stderr.String()))
+		return nil, nil, module, fmt.Errorf("discover: read go test stdout: %w; stderr: %s", scanErr, strings.TrimSpace(stderr.String()))
 	}
 
 	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("discover: go test canceled: %w", ctx.Err())
+			return nil, nil, module, fmt.Errorf("discover: go test canceled: %w", ctx.Err())
 		}
-		return nil, nil, fmt.Errorf("discover: go test exited nonzero: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, nil, module, fmt.Errorf("discover: go test exited nonzero: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
 	sort.Strings(pkgs)
@@ -64,9 +96,9 @@ func discover(ctx context.Context, dir string) (pkgs []string, tests map[string]
 		sort.Strings(names)
 	}
 	if len(pkgs) == 0 {
-		return []string{}, map[string][]string{}, nil
+		return []string{}, map[string][]string{}, module, nil
 	}
-	return pkgs, tests, nil
+	return pkgs, tests, module, nil
 }
 
 // parseListOutput parses the line-oriented stdout of `go test -list '.*'

@@ -946,3 +946,118 @@ func TestMouseNonWheelEventsAreIgnored(t *testing.T) {
 		t.Fatal("tree cursor missing")
 	}
 }
+
+// TestDiscoveryClearsLoadingAndSetsModule: the discoveryMsg handler stops the
+// loading animation (discovering false) and records the module path.
+func TestDiscoveryClearsLoadingAndSetsModule(t *testing.T) {
+	m := New(runner.New(""))
+	if !m.discovering {
+		t.Fatal("a fresh model must be discovering (loading shown before discovery)")
+	}
+	_, cmd := m.Update(discoveryMsg{
+		pkgs:   []string{"mod/pkg"},
+		tests:  map[string][]string{"mod/pkg": {"TestA"}},
+		module: "mod",
+	})
+	if cmd != nil {
+		t.Fatal("discoveryMsg must not return a command")
+	}
+	if m.discovering {
+		t.Fatal("discovery still in flight after discoveryMsg arrived")
+	}
+	if m.module != "mod" {
+		t.Fatalf("module = %q, want %q", m.module, "mod")
+	}
+	if m.tree.Find("mod/pkg") == nil {
+		t.Fatal("package node not populated from discovery")
+	}
+	if m.tree.Root.Children[0].PkgPath != "mod/pkg" {
+		t.Fatalf("package PkgPath = %q, want %q (IDs must stay full for run matching)", m.tree.Root.Children[0].PkgPath, "mod/pkg")
+	}
+}
+
+// TestViewShowsLoadingWhileDiscovering: before discovery completes the tree
+// pane must show the loading indicator instead of an empty list, and it must
+// disappear once discoveryMsg installs the tree.
+func TestViewShowsLoadingWhileDiscovering(t *testing.T) {
+	m := New(runner.New(""))
+	m.width = 60
+	m.height = 6
+	if !strings.Contains(m.View(), "discovering tests") {
+		t.Fatalf("view while discovering does not show the loading line:\n%s", m.View())
+	}
+	// After discovery the indicator is gone.
+	m.Update(discoveryMsg{pkgs: []string{"mod/pkg"}, tests: map[string][]string{"mod/pkg": {"TestA"}}, module: "mod"})
+	if strings.Contains(m.View(), "discovering tests") {
+		t.Fatalf("view after discovery still shows the loading line:\n%s", m.View())
+	}
+}
+
+// TestSpinnerTickAdvancesFrameOnlyWhileDiscovering: each spinnerTickMsg
+// advances the frame and re-arms only while discovery is in flight; once
+// discovery completes the ticker stops re-arming.
+func TestSpinnerTickAdvancesFrameOnlyWhileDiscovering(t *testing.T) {
+	m := New(runner.New(""))
+	before := m.spinnerFrame
+	_, cmd := m.Update(spinnerTickMsg{})
+	if cmd == nil {
+		t.Fatal("spinner tick while discovering must re-arm the ticker")
+	}
+	if m.spinnerFrame == before {
+		t.Fatal("spinner frame did not advance on tick")
+	}
+	// Discovery completes: the next tick advances the frame but does not re-arm.
+	m.Update(discoveryMsg{pkgs: nil, tests: nil})
+	_, cmd = m.Update(spinnerTickMsg{})
+	if cmd != nil {
+		t.Fatal("spinner tick after discovery must not re-arm the ticker")
+	}
+}
+
+// TestShortPkgPath strips the module prefix from package labels but leaves
+// IDs/status logic untouched (it is a pure render helper).
+func TestShortPkgPath(t *testing.T) {
+	cases := []struct {
+		module, pkg, want string
+	}{
+		{"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer",
+			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tui",
+			"internal/tui"},
+		{"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer",
+			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer",
+			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer"}, // pkg == module: unchanged
+		{"", "example.com/pkg", "example.com/pkg"},                // no module known: unchanged
+		{"example.com/mod", "other.com/x/pkg", "other.com/x/pkg"}, // not under module: unchanged
+	}
+	for _, c := range cases {
+		if got := shortPkgPath(c.module, c.pkg); got != c.want {
+			t.Errorf("shortPkgPath(%q, %q) = %q, want %q", c.module, c.pkg, got, c.want)
+		}
+	}
+}
+
+// TestViewShowsModuleRelativePackageLabel: with the module set, a package row
+// renders its shortened path; the raw full path must not appear in the tree pane
+// (but stays in the node for run matching).
+func TestViewShowsModuleRelativePackageLabel(t *testing.T) {
+	m := seededModel(t,
+		[]string{"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tui"},
+		map[string][]string{
+			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tui": {"TestA"},
+		})
+	m.module = "gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer"
+	m.width = 60
+	m.height = 6
+
+	rendered := m.View()
+	if !strings.Contains(rendered, "internal/tui") {
+		t.Fatalf("view does not show the shortened package label:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "gitlab.wildberries.ru") {
+		t.Fatalf("view leaks the full import path in the tree pane:\n%s", rendered)
+	}
+	// The node still carries the full path for run targeting.
+	if m.tree.Root.Children[0].PkgPath == "internal/tui" {
+		t.Fatal("PkgPath was shortened; it must stay the full import path for run matching")
+	}
+}

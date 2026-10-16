@@ -57,9 +57,12 @@ go-test-explorer -dir ./mod # explore the module rooted at ./mod
 go-test-explorer --version  # print the version and exit
 ```
 
-On launch the tool runs `go test -list '.*' ./...` and fills the left pane with
-the package/test tree. Packages without test files are omitted. The first
-package is selected.
+On launch the tool runs `go test -list '.*' ./...` (with `go list -m` for the
+module path) and fills the left pane with the package/test tree. Packages
+without test files are omitted. The first package is selected.
+
+While the test list is initializing, an animated spinner shows in the left pane
+so a slow `go test -list` startup is never silent.
 
 - Press `enter` on a node to run it: a single test, one subtest (including a
   nested `a/b` chain), or all tests in a package. Press `r` to run the whole
@@ -72,7 +75,7 @@ package is selected.
 ```
 +---------------------------+-----------------------------------+
 | tree (left pane)          | output (right pane)               |
-| > example.com/fakemod/pkg1| === RUN   TestWithSubtests        |
+| > pkg1                    | === RUN   TestWithSubtests        |
 |   P TestPasses            | === RUN   TestWithSubtests/first  |
 |   F TestFails             | --- PASS: TestWithSubtests/first  |
 |   S TestSkipped           | ...                               |
@@ -88,6 +91,10 @@ The left pane shows the tree with an expand arrow (`>` collapsed, `v` expanded)
 and a one-character status icon; the right pane shows the output of the current
 (or most recent) run; the bottom line is the status bar with the run state and
 pass/fail/skip counts.
+
+Package labels are module-relative: the `go list -m` module path is stripped
+from each package row, so a package shows as `internal/tui` (or `pkg1`) rather
+than the full `gitlab.wildberries.ru/.../go-test-explorer/internal/tui`.
 
 ### Status icons
 

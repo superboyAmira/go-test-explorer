@@ -16,9 +16,11 @@ import (
 
 // Init kicks off the initial discovery command: `go test -list '.*' ./...`
 // runs in a cmd (so the UI never blocks), and its result arrives as a
-// discoveryMsg. A 30-second deadline bounds the call: a slow or stalled go
-// toolchain surfaces a discovery error instead of leaving an empty tree
-// forever.
+// discoveryMsg, alongside the module path it discovered. A 30-second deadline
+// bounds the call: a slow or stalled go toolchain surfaces a discovery error
+// instead of leaving an empty tree forever. A loading spinner ticks while
+// discovery is in flight (spinnerTickMsg re-arms itself until discoveryMsg
+// arrives) so the empty startup is never silent.
 //
 // Note: the deadline is tied to the Init command's context, not to the
 // bubbletea program lifecycle. If the user quits during discovery (esc when
@@ -28,17 +30,36 @@ import (
 // the process exits immediately after the program closes.
 const discoveryTimeout = 30 * time.Second
 
+// spinInterval is the period between loading-spinner frames while discovery is
+// in flight. ~100 ms gives a smooth animation without taxing the event loop.
+const spinInterval = 100 * time.Millisecond
+
 func (m *Model) Init() tea.Cmd {
 	r := m.runner
-	return func() tea.Msg {
+	discover := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), discoveryTimeout)
 		defer cancel()
-		pkgs, tests, err := r.Discover(ctx, "")
+		pkgs, tests, module, err := r.Discover(ctx, "")
 		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return discoveryMsg{err: fmt.Errorf("tui: discovery timed out after %s: %w", discoveryTimeout, err)}
 		}
-		return discoveryMsg{pkgs: pkgs, tests: tests, err: err}
+		return discoveryMsg{pkgs: pkgs, tests: tests, module: module, err: err}
 	}
+	// Kick off discovery and the loading spinner together: discovery runs in a
+	// cmd so the UI never blocks, and the spinner re-arms itself until
+	// discoveryMsg flips m.discovering.
+	return tea.Batch(discover, spinnerTick())
+}
+
+// spinnerTickMsg is fired by the idle scheduler each spinInterval while
+// discovery is in flight; it advances the loading-spinner frame.
+type spinnerTickMsg struct{}
+
+// spinnerTick returns the cmd that schedules the next spinnerTickMsg. It is
+// re-armed from the handler only while m.discovering, so it stops firing once
+// discovery completes.
+func spinnerTick() tea.Cmd {
+	return tea.Tick(spinInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
 }
 
 // Update drives the model in response to a bubbletea message. All state
@@ -48,6 +69,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		return m, nil
+
+	case spinnerTickMsg:
+		m.spinnerFrame++
+		if m.discovering {
+			return m, spinnerTick()
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -189,9 +217,12 @@ func (m *Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateDiscovery installs discovery results into the tree and selects the
-// first package (if any). A discovery error is surfaced in the status bar.
+// updateDiscovery installs discovery results into the tree, records the module
+// path for label shortening, and stops the loading spinner. A discovery error
+// is surfaced in the status bar; discovery is no longer in flight either way.
 func (m *Model) updateDiscovery(msg discoveryMsg) (tea.Model, tea.Cmd) {
+	m.discovering = false
+	m.module = msg.module
 	if msg.err != nil {
 		m.err = msg.err
 		return m, nil

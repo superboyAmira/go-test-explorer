@@ -25,9 +25,15 @@ func fixtureDir(t *testing.T, parts ...string) string {
 }
 
 func TestDiscoverFixtureModule(t *testing.T) {
-	pkgs, tests, err := New("").Discover(context.Background(), fixtureDir(t))
+	pkgs, tests, module, err := New("").Discover(context.Background(), fixtureDir(t))
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
+	}
+
+	// The module path is the fixture's go.mod module statement; it is returned
+	// so the TUI can strip it from package labels.
+	if module != "example.com/fakemod" {
+		t.Fatalf("module = %q, want %q", module, "example.com/fakemod")
 	}
 
 	wantPkgs := []string{"example.com/fakemod/pkg1", "example.com/fakemod/pkg2"}
@@ -83,7 +89,7 @@ func TestDiscoverEmptyModule(t *testing.T) {
 	writeFile(t, filepath.Join(empty, "go.mod"), "module example.com/empty\n\ngo 1.21\n")
 	writeFile(t, filepath.Join(empty, "main.go"), "package main\n\nfunc main() {}\n")
 
-	pkgs, tests, err := New("").Discover(context.Background(), empty)
+	pkgs, tests, _, err := New("").Discover(context.Background(), empty)
 	if err != nil {
 		t.Fatalf("Discover on module without tests: %v", err)
 	}
@@ -102,7 +108,7 @@ func TestDiscoverEmptyModule(t *testing.T) {
 // fail (Start chdir error) and Discover must report it.
 func TestDiscoverMissingDir(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	_, _, err := New("").Discover(context.Background(), missing)
+	_, _, _, err := New("").Discover(context.Background(), missing)
 	if err == nil {
 		t.Fatal("Discover on missing dir must fail")
 	}
@@ -112,12 +118,13 @@ func TestDiscoverMissingDir(t *testing.T) {
 }
 
 func TestDiscoverDirWithoutModule(t *testing.T) {
-	// No go.mod anywhere up the tree: go test ./... fails with a setup error
-	// that lands on stderr; Discover must report it.
+	// No go.mod anywhere up the tree: `go list -m` yields "command-line-arguments"
+	// (not an error) but `go test -list` fails with a module-setup error that
+	// lands on stderr; Discover must report it.
 	plain := t.TempDir()
 	writeFile(t, filepath.Join(plain, "x.txt"), "hello\n")
 
-	_, _, err := New("").Discover(context.Background(), plain)
+	_, _, _, err := New("").Discover(context.Background(), plain)
 	if err == nil {
 		t.Fatal("Discover on dir without a module must fail")
 	}
@@ -130,7 +137,7 @@ func TestDiscoverCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err := New("").Discover(ctx, fixtureDir(t))
+	_, _, _, err := New("").Discover(ctx, fixtureDir(t))
 	if err == nil {
 		t.Fatal("Discover with canceled context must fail")
 	}
@@ -143,7 +150,7 @@ func TestDiscoverTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	_, _, err := New("").Discover(ctx, fixtureDir(t))
+	_, _, _, err := New("").Discover(ctx, fixtureDir(t))
 	if err == nil {
 		t.Fatal("Discover with an expired deadline must fail")
 	}

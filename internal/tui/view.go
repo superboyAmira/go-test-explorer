@@ -87,6 +87,18 @@ func (m *Model) treePane(width, height int) string {
 	}
 
 	var sb strings.Builder
+	if m.discovering && len(nodes) == 0 {
+		// Discovery is still in flight and nothing is in the tree yet: show an
+		// animated "discovering tests" line instead of an empty pane, so a slow
+		// `go test -list` startup is never silent.
+		line := spinnerStyle(m.spinnerChar()) + " discovering tests…"
+		sb.WriteString(padLine(truncateRune(line, width), width))
+		for row := 1; row < height; row++ {
+			sb.WriteByte('\n')
+			sb.WriteString(strings.Repeat(" ", width))
+		}
+		return sb.String()
+	}
 	for row := 0; row < height; row++ {
 		if row > 0 {
 			sb.WriteByte('\n')
@@ -99,6 +111,16 @@ func (m *Model) treePane(width, height int) string {
 		sb.WriteString(padLine(truncateRune(m.treeRow(nodes[idx]), width), width))
 	}
 	return sb.String()
+}
+
+// spinnerChar returns the current spinner frame, cycling through
+// spinnerFrames as spinnerFrame advances on each tick. The module is computed,
+// not stored, so the animation is driven entirely by the tick counter.
+func (m *Model) spinnerChar() string {
+	if len(spinnerFrames) == 0 {
+		return "⠋"
+	}
+	return spinnerFrames[m.spinnerFrame%len(spinnerFrames)]
 }
 
 // treeRow renders a single node row with indentation, arrow, icon and name.
@@ -125,7 +147,7 @@ func (m *Model) treeRow(n *tree.Node) string {
 
 	label := n.Name
 	if n.Kind == tree.KindPackage {
-		label = n.PkgPath
+		label = shortPkgPath(m.module, n.PkgPath)
 	}
 
 	row := indent + arrow + icon + " " + label
@@ -133,6 +155,22 @@ func (m *Model) treeRow(n *tree.Node) string {
 		return selectedStyle(lipgloss.NewStyle()).Render(row)
 	}
 	return row
+}
+
+// shortPkgPath shortens a package import path for display by stripping the
+// module prefix, so the sidebar shows the module-relative path (e.g.
+// "internal/tui") instead of the full "gitlab.wildberries.ru/.../internal/tui"
+// — "начиная от имя проекта и выше". When the module is unknown (empty) or the
+// package does not live under it, the full path is returned unchanged.
+func shortPkgPath(module, pkg string) string {
+	if module == "" || pkg == module {
+		return pkg
+	}
+	prefix := module + "/"
+	if strings.HasPrefix(pkg, prefix) {
+		return strings.TrimPrefix(pkg, prefix)
+	}
+	return pkg
 }
 
 // depth returns the node's depth below the tree root (0 for a package node).
