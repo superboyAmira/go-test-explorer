@@ -87,3 +87,37 @@
   iteration 4): the fixture gained TestSleeps in iteration 3 (the only record
   was telemetry.md), so the plan's fixture line now names it explicitly to
   keep the plan an accurate record of the fixture contract.
+
+## Code-smells iteration decisions
+
+- [decision] SM5 (Runner.Running production-dead): rejected the "drop" option and
+  kept Running as documented API - reason: the plan's runner API sketch lists
+  `Running() bool` (data structures, Task 2), so dropping it is a plan change;
+  the "make the TUI consult it" option would couple the TUI's idle/running state
+  (already driven by runStartedMsg/EventRunFinished) to the runner's and break
+  the tested state machine. The runner's own tests (run_test.go,
+  integration_test.go) exercise it; it is the documented query for an
+  in-progress run.
+- [decision] SM7: replaced the hand-rolled joinHorizontal body with
+  lipgloss.JoinHorizontal(Top, ...) rather than just fixing the comment -
+  reason: lipgloss is already a direct dependency (the finding names it as the
+  canonical implementation) and the Top position reproduces the old top-aligned
+  blank-row padding. Two behavioral deltas were checked: (1) lipgloss
+  right-pads short rows to the widest row of the OTHER pane - harmless, rows
+  are whitespace-padded anyway and the combined row can be at most
+  leftW+rightW wide; (2) lipgloss measures with grapheme-cluster width
+  (ansi.StringWidth), under-padding wide East Asian rows by up to half a cell
+  versus the old byte math - acceptable: the old code's "ASCII output" premise
+  was already wrong (the TUI renders a "·" in the status bar) and wide
+  characters are not in the MVP input surface (ASCII test names and go test
+  output). The wrapper function is kept (not deleted) so view.go is unchanged
+  beyond the SM9 call-site.
+- [decision] SM3: the TUI's walkRunning is not a pure reimplementation of
+  tree.forEachTest (it also sets the entry node itself, which ForEachTest
+  never visits), so only the descendant walk is shared: tree.ForEachTest
+  (exported) now backs both the tree package internals and
+  Model.walkRunning; the root/all arm of markRunning also uses it, which is a
+  strict simplification of the previous two-level loop (packages only carry
+  test descendants, so no behavior change).
+- [decision] SM9: statusBar's height parameter dropped (always 1 at the single
+  call site, guarding an impossible zero case); no test referenced it.

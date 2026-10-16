@@ -25,8 +25,8 @@ func discover(ctx context.Context, dir string) (pkgs []string, tests map[string]
 	if err != nil {
 		return nil, nil, fmt.Errorf("discover: resolve dir %q: %w", dir, err)
 	}
-	if _, err := exec.LookPath("go"); err != nil {
-		return nil, nil, fmt.Errorf("discover: go binary not found in PATH: %w", err)
+	if err := goBinary(); err != nil {
+		return nil, nil, fmt.Errorf("discover: %w", err)
 	}
 
 	cmd := exec.CommandContext(ctx, "go", "test", "-list", listPattern, "./...")

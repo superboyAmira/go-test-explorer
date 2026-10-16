@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -147,7 +148,7 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 	}
 	args = append(args, pkgs...)
 
-	if _, err := exec.LookPath("go"); err != nil {
+	if err := goBinary(); err != nil {
 		r.waitAndFinish(fmt.Errorf("run: go binary not found in PATH: %w", err))
 		return
 	}
@@ -216,6 +217,27 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 		}
 	}
 	r.waitAndFinish(waitErr)
+}
+
+// killOnce applies the shared kill guard to the in-flight run: a nil
+// Process (never started, or already reaped) and any second call are no-ops,
+// so a stale or reused pgid is never signaled (after cmd.Wait reaps the
+// process, cmd.Process is still non-nil and its pid may have been reused).
+// The guard is the Runner's killKilled field (see runner.go) rather than a
+// package-global map, so it is dropped with the Runner instead of
+// accumulating forever; it is written by the cancellation watcher and read
+// here on the same goroutine, so no synchronization is needed. Tolerated
+// errors: ESRCH (the group is already gone) and EPERM (the process is no
+// longer in the group); both mean the group is effectively dead.
+func killOnce(r *Runner, cmd *exec.Cmd, kill func(*os.Process)) {
+	if cmd.Process == nil {
+		return
+	}
+	if r.killKilled.Load() != 0 {
+		return
+	}
+	r.killKilled.Store(1)
+	kill(cmd.Process)
 }
 
 // cappedWriter is a stderr sink bounded to stderrCapBytes: once the cap is

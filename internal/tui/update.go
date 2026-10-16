@@ -246,22 +246,12 @@ func (m *Model) markRunning(n *tree.Node) {
 		if m.tree.Root == nil {
 			return
 		}
-		for _, pkg := range m.tree.Root.Children {
-			for _, c := range pkg.Children {
-				if c.Kind == tree.KindTest {
-					m.walkRunning(c)
-				}
-			}
-		}
+		tree.ForEachTest(m.tree.Root, m.walkRunning)
 		return
 	}
 	switch n.Kind {
 	case tree.KindPackage:
-		for _, c := range n.Children {
-			if c.Kind == tree.KindTest {
-				m.walkRunning(c)
-			}
-		}
+		tree.ForEachTest(n, m.walkRunning)
 	case tree.KindTest, tree.KindSubtest:
 		m.walkRunning(n)
 	}
@@ -275,28 +265,14 @@ func (m *Model) markRunning(n *tree.Node) {
 // Running or terminal".
 func (m *Model) walkRunning(n *tree.Node) {
 	n.Status = tree.StatusRunning
-	for _, c := range n.Children {
-		if c.Kind == tree.KindTest || c.Kind == tree.KindSubtest {
-			m.walkRunning(c)
-		}
-	}
+	tree.ForEachTest(n, m.walkRunning)
 }
 
 // applyEvent updates the tree and output buffer from one runner event. It is
 // separated so tests can drive event handling directly without a real run.
 func (m *Model) applyEvent(ev runner.Event) {
-	var status tree.Status
-	switch ev.Kind {
-	case runner.EventTestStarted:
-		status = tree.StatusRunning
-	case runner.EventTestPassed:
-		status = tree.StatusPassed
-	case runner.EventTestFailed:
-		status = tree.StatusFailed
-	case runner.EventTestSkipped:
-		status = tree.StatusSkipped
-	}
-	if status != tree.StatusNotRun {
+	status, isTest := eventStatus(ev.Kind)
+	if isTest {
 		m.ensureTestNode(ev.Pkg, ev.Test)
 		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), status)
 		return
@@ -321,6 +297,26 @@ func (m *Model) applyEvent(ev runner.Event) {
 		m.cancel = nil
 		m.userCanceled = false
 		m.runAccepted = false
+	}
+}
+
+// eventStatus maps a test-event kind to the tree status it sets, reporting
+// whether the kind carries one. The false return for non-test kinds (output,
+// run error/finished) keeps the mapping total, so a future test-event kind
+// that forgets a case here is a compile-visible hole in isTest rather than a
+// silent fall-through to the non-test arm of applyEvent.
+func eventStatus(kind runner.EventKind) (tree.Status, bool) {
+	switch kind {
+	case runner.EventTestStarted:
+		return tree.StatusRunning, true
+	case runner.EventTestPassed:
+		return tree.StatusPassed, true
+	case runner.EventTestFailed:
+		return tree.StatusFailed, true
+	case runner.EventTestSkipped:
+		return tree.StatusSkipped, true
+	default:
+		return tree.StatusNotRun, false
 	}
 }
 
@@ -365,11 +361,11 @@ func singleRun(name string) string {
 }
 
 // subtestRun returns `^(Test)$/^(sub)$/^(a)$` for a subtest path, each segment
-// individually QuoteMeta'd and wrapped.
+// wrapped by singleRun.
 func subtestRun(full string) string {
 	segs := strings.Split(full, "/")
 	for i, s := range segs {
-		segs[i] = "^(" + regexp.QuoteMeta(s) + ")$"
+		segs[i] = singleRun(s)
 	}
 	return strings.Join(segs, "/")
 }

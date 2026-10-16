@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
 )
@@ -54,7 +55,7 @@ func (m *Model) View() string {
 	}
 
 	pane := joinHorizontal(left, right)
-	return pane + "\n" + m.statusBar(m.width, 1)
+	return pane + "\n" + m.statusBar(m.width)
 }
 
 // treePane renders the visible tree nodes as rows. Each row is indented by
@@ -135,8 +136,8 @@ func (m *Model) depth(n *tree.Node) int {
 // statusBar renders the bottom status line: run state, pass/fail counts from
 // the tree, any error, and the keybinding hints. The line is padded (or
 // truncated) to width.
-func (m *Model) statusBar(width, height int) string {
-	if width <= 0 || height <= 0 {
+func (m *Model) statusBar(width int) string {
+	if width <= 0 {
 		return ""
 	}
 	var left string
@@ -168,4 +169,17 @@ func (m *Model) statusBar(width, height int) string {
 		line += "   " + dim(right)
 	}
 	return padLine(truncateRune(line, width), width)
+}
+
+// padCell returns s right-padded with spaces so its ANSI-visible width is
+// exactly w (s unchanged when its visible width is already w or more). It
+// under-pads rather than over-pads a line with wide (East Asian) characters,
+// whose width StringWidth measures in grapheme clusters rather than display
+// cells.
+func padCell(s string, w int) string {
+	d := w - ansi.StringWidth(s)
+	if d <= 0 {
+		return s
+	}
+	return s + strings.Repeat(" ", d)
 }

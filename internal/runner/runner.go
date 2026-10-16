@@ -6,6 +6,8 @@ package runner
 
 import (
 	"context"
+	"fmt"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -62,6 +64,17 @@ func (r *Runner) Running() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.running
+}
+
+// goBinary reports whether the `go` tool is available on PATH, wrapping the
+// lookup error for callers that want to surface it. Discover and the run
+// share the check and its wording.
+func goBinary() error {
+	_, err := exec.LookPath("go")
+	if err != nil {
+		return fmt.Errorf("go binary not found in PATH: %w", err)
+	}
+	return nil
 }
 
 // Discover runs `go test -list '.*' ./...` in dir and returns the sorted list

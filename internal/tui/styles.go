@@ -69,9 +69,9 @@ func dim(s string) string {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(colDim)).Render(s)
 }
 
-// padLine pads s with spaces to width, or truncates it to width. Byte-based
-// (fine for the ASCII output the TUI produces); width<=0 returns an empty
-// string.
+// padLine pads s with spaces to width. It pads only; callers truncate first
+// (truncateRune in view.go), so a longer input is returned unchanged.
+// width<=0 returns an empty string.
 func padLine(s string, width int) string {
 	if width <= 0 {
 		return ""
@@ -79,30 +79,19 @@ func padLine(s string, width int) string {
 	if len(s) < width {
 		return s + strings.Repeat(" ", width-len(s))
 	}
-	return s[:width]
+	return s
 }
 
-// joinHorizontal stitches two multi-line pane strings side by side, padding the
-// shorter pane with blank rows so the combined result is rectangular. It is a
-// deterministic stand-in for lipgloss.JoinHorizontal for the tree/output split.
+// joinHorizontal stitches two multi-line pane strings side by side, top-
+// aligned. Shorter panes are padded with blank rows and short rows are
+// right-padded with spaces to the widest row of the other pane (ANSI-aware),
+// so the combined result is rectangular. It is lipgloss.JoinHorizontal(Top,
+// left, right) — the dependency already in use — kept as a named wrapper for
+// the tree/output split.
 func joinHorizontal(left, right string) string {
-	ll := strings.Split(left, "\n")
-	rl := strings.Split(right, "\n")
-	rows := len(ll)
-	if len(rl) > rows {
-		rows = len(rl)
-	}
-	var sb strings.Builder
-	for i := 0; i < rows; i++ {
-		if i > 0 {
-			sb.WriteByte('\n')
-		}
-		if i < len(ll) {
-			sb.WriteString(ll[i])
-		}
-		if i < len(rl) {
-			sb.WriteString(rl[i])
-		}
-	}
-	return sb.String()
+	// Rows are padded to the widest row of the OTHER pane only, so the
+	// combined row can be at most len(left)+len(right) cells wide (and in
+	// practice is always leftW+rightW when every row of both panes is
+	// pre-truncated to its pane width); no caller has to compensate.
+	return lipgloss.JoinHorizontal(lipgloss.Top, left, right)
 }

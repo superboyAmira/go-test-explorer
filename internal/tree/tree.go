@@ -363,9 +363,10 @@ func (t *Tree) ResetToNotRun() {
 	walk(t.Root)
 }
 
-// forEachTest calls fn for every test/subtest node (KindTest/KindSubtest)
-// under n, depth-first. It is the shared walk of CountByStatus and StatusOf.
-func forEachTest(n *Node, fn func(*Node)) {
+// ForEachTest calls fn for every test/subtest node (KindTest/KindSubtest)
+// under n, depth-first. It is the shared walk of CountByStatus, StatusOf and
+// the TUI's running-marking; callers may pass nil for n (no-op).
+func ForEachTest(n *Node, fn func(*Node)) {
 	if n == nil {
 		return
 	}
@@ -373,7 +374,7 @@ func forEachTest(n *Node, fn func(*Node)) {
 		if c.Kind == KindTest || c.Kind == KindSubtest {
 			fn(c)
 		}
-		forEachTest(c, fn)
+		ForEachTest(c, fn)
 	}
 }
 
@@ -392,7 +393,7 @@ func (t *Tree) CountByStatus() map[Status]int {
 	if t.Root == nil {
 		return counts
 	}
-	forEachTest(t.Root, func(n *Node) { counts[n.Status]++ })
+	ForEachTest(t.Root, func(n *Node) { counts[n.Status]++ })
 	return counts
 }
 
@@ -416,7 +417,7 @@ func (t *Tree) StatusOf(n *Node) Status {
 	anyFailed := false
 	anyRunning := false
 	allTerminal := true
-	forEachTest(n, func(x *Node) {
+	ForEachTest(n, func(x *Node) {
 		hasTest = true
 		switch x.Status {
 		case StatusFailed:

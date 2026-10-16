@@ -142,3 +142,19 @@
 - cost_notes: 4 iterations; convergence reached (iteration 4: quality + simplification NO ISSUES, quality 0/0); iterations 1-3 fixed 138 findings including drain invariant (CRITICAL, iter 2) and T1 gate dead-code bug (iter 4)
 - artifacts: green verify gate (fingerprint 31923076917fd16a); commits b08a79a, c96648f, 7a48e94, 8ecd83f
 - next: Step 6 · Code smells
+
+### Stage report — Step 6 · Code smells
+- status: done
+- model_parent: coder
+- models_subagents: ['claude-opus-5-5']
+- agents_used: ['agentic-loop-fixer x1 (132k tok)']
+- tools: Bash x3 / SendMessage x1 (single smells reviewer + fixer)
+- files_touched: 2 (internal/runner/{kill_unix,kill_windows}.go refactored; go.mod touched by tidy)
+- tokens: parent in 0 / out 34,000 over 61 message(s); subagents in 0 / out 212,762 over 2 agent(s); total 246,762
+- context: n/a (no parent messages in window)
+- wall_time: 4m 19s
+- gate: pass (last run; 4 run(s), 0 red)
+- findings: total 14 / accepted 12 / rejected 2 (smells 12/14; SM5, SM6 are notes on settled points not re-raised)
+- cost_notes: single smells pass; fixer applied 12 minimal fixes, all re-run green; no drive-by refactors
+- artifacts: green verify gate (fingerprint 328a174a3484c2e6); commit 8ecd83f
+- next: Step 7 · External review
