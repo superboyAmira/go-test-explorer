@@ -9,3 +9,6 @@
 *.test
 *.out
 dist/
+
+# Locally-built binary from `make build`
+/go-test-explorer

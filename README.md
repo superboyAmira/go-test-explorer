@@ -17,7 +17,7 @@ what is not yet included.
 
 ## Installation
 
-### From source
+### From source (remote)
 
 Requires Go 1.27 or newer (see `go.mod`).
 
@@ -25,13 +25,26 @@ Requires Go 1.27 or newer (see `go.mod`).
 go install gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/cmd/go-test-explorer@latest
 ```
 
-### Build locally
+`@latest` resolves the version from the remote module; for a private repository
+you need the usual `GOPRIVATE`/credential setup.
+
+### From a local checkout (no remote)
+
+Clone or have the repository on disk, then build and install the binary into
+your `PATH` (usually `$GOBIN` = `$(go env GOPATH)/bin`) — this works entirely
+offline from the remote:
 
 ```sh
-git clone gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer
-cd go-test-explorer
-go build -o go-test-explorer ./cmd/go-test-explorer
+make install    # build and copy to $(GOBIN)/go-test-explorer
+make build      # just build ./go-test-explorer in the repo directory
+make test       # go vet + go test ./... (the verify gate)
+make clean      # remove the locally-built binary
 ```
+
+`make install` builds from the local source, so it never contacts the remote
+repository. Rebuilding after edits is the same command — it overwrites the
+stale binary. If `$(GOBIN)` is not on your `PATH`, append it (e.g.
+`export PATH="$PATH:$(go env GOPATH)/bin"` in `~/.zshrc`).
 
 ## Usage
 
