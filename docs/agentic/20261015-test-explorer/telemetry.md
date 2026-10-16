@@ -158,3 +158,19 @@
 - cost_notes: single smells pass; fixer applied 12 minimal fixes, all re-run green; no drive-by refactors
 - artifacts: green verify gate (fingerprint 328a174a3484c2e6); commit 8ecd83f
 - next: Step 7 · External review
+
+### Stage report — Step 7 · External Review
+- status: done
+- model_parent: llm-medium
+- models_subagents: ['claude-opus-5-5', 'coder', 'llm-medium']
+- agents_used: ['general-purpose external-reviewer x1 (13k tok)', 'agentic-loop-fixer x1 (31k tok)']
+- tools: Bash x13 / Agent x5 / Read x2
+- files_touched: 9 (internal/runner/{run,events}.go and tests, internal/tui/{update,view}.go and tests, testdata/buildfail module, progress.md)
+- tokens: parent in 0 / out 6,056 over 24 message(s); subagents in 0 / out 43,700 over 3 agent(s); total 49,756
+- context: n/a (no parent messages in window)
+- wall_time: 36m 47s
+- gate: pass (last run fingerprint 023ef7ad591b8646; 2 run(s), 0 red)
+- findings: total 4 / accepted 4 / rejected 0 (external 4/4)
+- cost_notes: 1 iteration; X1 (build-failed package silent) caught by adversarial review and fixed with streamState; X2-X4 dead code / buffer-reset / focus-gate minors fixed. First launch hit API 403 + classifier rate-limit, relaunched after transient.
+- artifacts: green gate; commit 6acb731
+- next: Step 8 · Critical review
