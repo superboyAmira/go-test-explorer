@@ -4,7 +4,6 @@ package runner
 
 import (
 	"os/exec"
-	"sync"
 	"syscall"
 )
 
@@ -18,37 +17,28 @@ func setPgid(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 }
 
-// killedPGIDs guards against killing the same process group twice: after
-// cmd.Wait reaps the process, cmd.Process is still non-nil and its pid may
-// have been reused, so a second SIGKILL could hit an unrelated process. The
-// map is bounded in practice (one entry per killed run; the TUI is a
-// short-lived process).
-var (
-	killedMu    sync.Mutex
-	killedPGIDs = map[int]bool{}
-)
-
 // killProcessGroup SIGKILLs the command's process group, killing the go tool
 // and every child process it spawned (compiles, test binaries). Must be
-// called after cmd.Start. It kills at most once per pid: a second call
+// called after cmd.Start. It kills at most once per Runner: a second call
 // (e.g. the cancellation watcher racing cmd.Wait's reaping) is a no-op, so a
-// stale or reused pgid is never signaled. Tolerated errors: ESRCH (the group
-// is already gone) and EPERM (the process is no longer in the group); both
-// mean the group is effectively dead.
-func killProcessGroup(cmd *exec.Cmd) {
+// stale or reused pgid is never signaled (after cmd.Wait reaps the process,
+// cmd.Process is still non-nil and its pid may have been reused). The guard
+// is the Runner's killKilled field (see runner.go) rather than a
+// package-global map, so it is dropped with the Runner instead of
+// accumulating forever; it is written by the cancellation watcher and read
+// here on the same goroutine, so no synchronization is needed. Tolerated
+// errors: ESRCH (the group is already gone) and EPERM (the process is no
+// longer in the group); both mean the group is effectively dead.
+func killProcessGroup(r *Runner, cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
-	pid := cmd.Process.Pid
-	killedMu.Lock()
-	if killedPGIDs[pid] {
-		killedMu.Unlock()
+	if r.killKilled.Load() != 0 {
 		return
 	}
-	killedPGIDs[pid] = true
-	killedMu.Unlock()
+	r.killKilled.Store(1)
 
 	// Negative pid targets the process group with pgid == pid, which setPgid
 	// arranged to be the command's own pid.
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }

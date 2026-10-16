@@ -13,9 +13,11 @@ import (
 // Target is one unit of a test run: a package to pass to `go test` as a
 // positional argument and the -run regexp limiting which of its tests run.
 // Run must already be `^...$`-wrapped by the caller (e.g. `^(TestName)$` for
-// a single test, `^(TestX)$/^(a)$/^(b)$` for a subtest). An empty Run on any
+// a single test, `^(TestX)$/^(a)$/^(b)$` for a subtest). An empty Run on ANY
 // target means "run all tests", which applies to the whole invocation: the
-// -run flag is omitted entirely.
+// -run flag is omitted entirely and ALL tests run in EVERY target package,
+// including packages whose other targets carry non-empty Run values. Callers
+// must not mix empty and non-empty Run values; buildArgs rejects such a mix.
 type Target struct {
 	Pkg string // package path (positional arg to go test)
 	Run string // -run regexp; empty = all tests
@@ -55,8 +57,11 @@ type test2jsonEvent struct {
 // not as a returned error.
 //
 // Canceling ctx kills the whole `go test` process group as soon as the
-// context is done (the kill runs concurrently with the stream reader); the
-// run then drains to a terminating EventRunFinished whose ExitErr is non-nil.
+// context is done (the kill runs concurrently with the stream reader). As
+// long as the consumer keeps draining Events (the TUI re-arms its drain on
+// every eventMsg while running), the run then drains to a terminating
+// EventRunFinished whose ExitErr is non-nil; without a draining consumer the
+// terminator can be dropped on a full buffer, see Events.
 func (r *Runner) Run(ctx context.Context, targets []Target) error {
 	if r == nil {
 		return fmt.Errorf("run: nil runner")
@@ -89,12 +94,16 @@ func (r *Runner) Run(ctx context.Context, targets []Target) error {
 // -run regexp for ONE `go test` invocation. Duplicated packages across
 // targets collapse into one positional argument (dedup, sorted); the -run
 // regexp is the union of all distinct non-empty Run values joined with `|`
-// (each value is already `^...$`-wrapped). Any empty Run disables -run
-// altogether: "all tests" is a property of the whole invocation, and extra
-// names in the union for another package simply never match there.
+// (each value is already `^...$`-wrapped). An empty Run on ANY target
+// disables -run altogether: "all tests" is a property of the whole
+// invocation, and extra names in the union for another package simply never
+// match there. Mixing empty and non-empty Run values is therefore ambiguous
+// (pkgB's "" silently disables the filter for pkgA), so such a mix is
+// rejected with an error.
 func buildArgs(targets []Target) (pkgs []string, runRe string, err error) {
 	pkgSet := map[string]bool{}
 	runSet := map[string]bool{}
+	seenEmptyRun := false
 	for _, t := range targets {
 		if t.Pkg == "" {
 			return nil, "", fmt.Errorf("run: target with empty package path")
@@ -102,6 +111,8 @@ func buildArgs(targets []Target) (pkgs []string, runRe string, err error) {
 		pkgSet[t.Pkg] = true
 		if t.Run != "" {
 			runSet[t.Run] = true
+		} else {
+			seenEmptyRun = true
 		}
 	}
 
@@ -110,6 +121,9 @@ func buildArgs(targets []Target) (pkgs []string, runRe string, err error) {
 	}
 	sort.Strings(pkgs)
 
+	if seenEmptyRun && len(runSet) > 0 {
+		return nil, "", fmt.Errorf("run: cannot mix targets with empty Run (run all) and targets with non-empty Run: every package would run all its tests")
+	}
 	if len(runSet) == 0 {
 		// Every target runs all tests: no -run flag.
 		return pkgs, "", nil
@@ -177,7 +191,7 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 		case <-done:
 			return // the run already finished normally; nothing to cancel
 		}
-		killProcessGroup(cmd)
+		killProcessGroup(r, cmd)
 		_ = stdout.Close()
 	}()
 
@@ -244,10 +258,10 @@ func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 			if err == io.EOF {
 				break
 			}
-			// Include the last successfully decoded event's shape (or the
-			// decoder error itself, which carries the offending bytes for
-			// syntax errors) so a stream cut short is debuggable.
-			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: decode test2json stream: %w (last line: %q)", err, lastLine)})
+			// Include the last successfully decoded event (a synthetic
+			// Test/Action composite, not a raw output line) so a stream
+			// cut short is debuggable.
+			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: decode test2json stream: %w (last event: %q)", err, lastLine)})
 			break
 		}
 		lastLine = t2j.Test + "/" + t2j.Action
@@ -260,10 +274,7 @@ func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 
 // send delivers ev to the events channel, never blocking: if the buffer is
 // full (a slow or stopped consumer) the event is dropped. Losing a status
-// event is preferable to a goroutine that is wedged forever. The terminal
-// EventRunFinished is delivered as long as the consumer keeps draining
-// (which the TUI does: it re-arms waitForActivity on every eventMsg while a
-// run is in progress, so the buffer cannot fill up and stall the drain).
+// event is preferable to a goroutine that is wedged forever.
 func (r *Runner) send(ev Event) {
 	select {
 	case r.events <- ev:

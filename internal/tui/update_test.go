@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -236,7 +237,7 @@ func TestEventProcessingUpdatesTreeAndBuffer(t *testing.T) {
 
 	// Output appends to the global buffer.
 	m.applyEvent(runner.Event{Kind: runner.EventOutput, Pkg: "pkg1", Test: "TestWithSubtests/a", Line: "hello"})
-	lines := m.out.Lines()
+	lines := m.out.lines
 	if len(lines) != 1 || lines[0] != "hello" {
 		t.Fatalf("buffer = %q, want [hello]", lines)
 	}
@@ -287,8 +288,8 @@ func TestRunAllClearsOutputBuffer(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("r must start a run")
 	}
-	if len(m.out.Lines()) != 0 {
-		t.Fatalf("output buffer not cleared on new run: %q", m.out.Lines())
+	if len(m.out.lines) != 0 {
+		t.Fatalf("output buffer not cleared on new run: %q", m.out.lines)
 	}
 }
 
@@ -405,8 +406,8 @@ func TestRunAllAppendsEventsToBuffer(t *testing.T) {
 	if m.tree.Find("pkg1::TestA").Status != tree.StatusPassed {
 		t.Fatalf("TestA status = %v, want Passed", m.tree.Find("pkg1::TestA").Status)
 	}
-	if len(m.out.Lines()) != 1 || m.out.Lines()[0] != "=== RUN   TestA" {
-		t.Fatalf("output buffer = %q, want the event line", m.out.Lines())
+	if len(m.out.lines) != 1 || m.out.lines[0] != "=== RUN   TestA" {
+		t.Fatalf("output buffer = %q, want the event line", m.out.lines)
 	}
 }
 
@@ -459,7 +460,7 @@ func TestUpdateIgnoresUnknownKey(t *testing.T) {
 	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
 	m.out.Append("seed")
 	cursorBefore := m.tree.Cursor
-	outBefore := m.out.Lines()
+	outBefore := m.out.lines
 
 	// An unmapped key must leave state, focus, cursor, tree and buffer
 	// untouched and return no command.
@@ -473,7 +474,7 @@ func TestUpdateIgnoresUnknownKey(t *testing.T) {
 	if m.tree.Cursor != cursorBefore {
 		t.Fatalf("cursor changed after an unknown key")
 	}
-	if m.out.Lines()[0] != outBefore[0] {
+	if m.out.lines[0] != outBefore[0] {
 		t.Fatalf("output buffer changed after an unknown key")
 	}
 }
@@ -511,7 +512,83 @@ func TestPageUpOnTreeScrollsOutputNotTree(t *testing.T) {
 	if m.tree.Cursor != cursorBefore {
 		t.Fatalf("tree cursor moved on PageUp")
 	}
-	if m.out.Follow() {
+	if m.out.follow {
 		t.Fatal("output buffer must leave follow mode on PageUp")
+	}
+}
+
+// TestEventMsgReArmsDrain pins the drain invariant at the unit level: while a
+// run is in progress, every runner.Event must return a re-armed waitForActivity
+// cmd (non-nil); the terminating EventRunFinished flips the state to idle and
+// must return nil (no re-arm).
+func TestEventMsgReArmsDrain(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.state = stateRunning
+
+	// A non-terminating event while running must re-arm the drain.
+	_, cmd := m.Update(runner.Event{Kind: runner.EventTestStarted, Pkg: "pkg1", Test: "TestA"})
+	if cmd == nil {
+		t.Fatal("eventMsg while running must re-arm the drain (non-nil cmd)")
+	}
+	if m.state != stateRunning {
+		t.Fatalf("state after non-terminating event = %v, want running", m.state)
+	}
+
+	// The terminating EventRunFinished flips the state to idle and must NOT
+	// re-arm.
+	_, cmd = m.Update(runner.Event{Kind: runner.EventRunFinished})
+	if cmd != nil {
+		t.Fatal("EventRunFinished must not re-arm the drain (nil cmd)")
+	}
+	if m.state != stateIdle {
+		t.Fatalf("state after EventRunFinished = %v, want idle", m.state)
+	}
+}
+
+// TestEventTestFailedSetsFailedStatus pins the EventTestFailed -> StatusFailed
+// mapping at the unit level (the heavy integration test is the only other
+// coverage).
+func TestEventTestFailedSetsFailedStatus(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.applyEvent(runner.Event{Kind: runner.EventTestFailed, Pkg: "pkg1", Test: "TestA"})
+	if got := m.tree.Find("pkg1::TestA").Status; got != tree.StatusFailed {
+		t.Fatalf("TestA status after EventTestFailed = %v, want Failed", got)
+	}
+}
+
+// TestCtrlCWhileRunningSetsUserCanceled pins that a ctrl+c during a run sets
+// userCanceled (not just that it cancels), which is what gates the Running
+// -> NotRun revert on the terminating EventRunFinished.
+func TestCtrlCWhileRunningSetsUserCanceled(t *testing.T) {
+	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
+	m.state = stateRunning
+	m.cancel = func() {}
+	_, _ = m.Update(key(tea.KeyCtrlC))
+	if !m.userCanceled {
+		t.Fatal("ctrl+c while running must set userCanceled=true")
+	}
+}
+
+// TestViewTruncatesTreeRowsToPaneWidth verifies the tree pane never emits a
+// broken (mid-rune) row: a 30-rune package name at a leftW of 10 must truncate
+// to a valid UTF-8 prefix no wider than the pane.
+func TestViewTruncatesTreeRowsToPaneWidth(t *testing.T) {
+	long := strings.Repeat("x", 30)
+	m := seededModel(t, []string{long}, map[string][]string{long: {"TestA"}})
+	m.width = 20 // leftW = 10
+	m.height = 4
+	rendered := m.View()
+	rows := strings.Split(rendered, "\n")
+	if len(rows) != m.height {
+		t.Fatalf("view has %d rows, want %d", len(rows), m.height)
+	}
+	for i, row := range rows {
+		left := row[:10] // the left pane is the first leftW bytes
+		if !utf8.ValidString(left) {
+			t.Fatalf("row %d left pane is not valid UTF-8: %q", i, left)
+		}
+		if len(left) > 10 {
+			t.Fatalf("row %d left pane = %d bytes, want <= 10", i, len(left))
+		}
 	}
 }

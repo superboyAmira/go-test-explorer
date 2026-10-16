@@ -122,7 +122,8 @@ go test ./...    # unit and integration tests
 
 - No coverage (no `go test -cover` integration, no coverage percentage display).
 - No watch mode (the tree does not refresh automatically as tests change;
-  restart the tool to re-discover).
+  restart the tool to re-discover). However, a top-level test added after
+  discovery is not lost: if it runs, it is inserted into the tree on the fly.
 - Subtests appear in the tree dynamically as they start, and a subtest can be
   run on its own; deeper intermediate parent nodes of a nested chain are shown
   as ordinary test nodes.

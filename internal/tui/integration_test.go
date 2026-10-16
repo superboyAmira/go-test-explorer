@@ -66,7 +66,15 @@ func runToCompletion(t *testing.T, m *Model) {
 			if !ok {
 				t.Fatal("events channel closed unexpectedly")
 			}
-			m.Update(eventMsg{ev: ev})
+			_, cmd := m.Update(ev)
+			// The re-arm contract (pinned at integration level; the unit pin
+			// is TestEventMsgReArmsDrain): a non-terminating event while a run
+			// is in progress must return a re-armed drain cmd. nil is allowed
+			// only once the terminating EventRunFinished has flipped the state
+			// to idle.
+			if cmd == nil && m.state == stateRunning {
+				t.Fatal("eventMsg did not re-arm the drain: nil cmd while state is still running")
+			}
 			if m.state == stateIdle {
 				return
 			}
@@ -134,13 +142,13 @@ func TestIntegrationFullCycle(t *testing.T) {
 	}
 	// The output buffer captured at least the failing test's output line.
 	sawBoom := false
-	for _, line := range m.out.Lines() {
+	for _, line := range m.out.lines {
 		if strings.Contains(line, "boom") {
 			sawBoom = true
 		}
 	}
 	if !sawBoom {
-		t.Errorf("output buffer does not contain the failing test output: %q", m.out.Lines())
+		t.Errorf("output buffer does not contain the failing test output: %q", m.out.lines)
 	}
 }
 
@@ -160,15 +168,22 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 		t.Fatalf("run command returned %T, want runStartedMsg", msg)
 	}
 
+	// The fixture includes a ~2s sleeping test (pkg2::TestSleeps), so a
+	// run-all is still in flight when the cancel arrives: the abort is
+	// deterministic rather than racing the fixture's fast exit.
 	// Abort via the esc key path (exactly as a user would press esc while a
 	// run is in progress): this sets userCanceled=true and calls m.cancel().
 	m.Update(teaKeyEsc())
+	if !m.userCanceled {
+		t.Fatal("esc key while running must set userCanceled=true")
+	}
 
 	// Drain until the terminating EventRunFinished flips the state to idle.
 	// Track whether we saw a cancel marker: an EventRunError with "canceled"
 	// in the message, or a RunFinished with non-nil ExitErr.
 	sawCancelMarker := false
 	aborted := false
+	var sawRunningNode *tree.Node
 	for !aborted {
 		select {
 		case ev, ok := <-m.runner.Events():
@@ -182,7 +197,22 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 			if ev.Kind == runner.EventRunFinished && ev.ExitErr != nil {
 				sawCancelMarker = true
 			}
-			m.Update(eventMsg{ev: ev})
+			m.Update(ev)
+			// Record a node observed in StatusRunning before the run ends,
+			// so we can assert the cancel reverted it to NotRun.
+			if sawRunningNode == nil {
+				for _, pkg := range m.tree.Root.Children {
+					for _, c := range pkg.Children {
+						if c.Kind == tree.KindTest && c.Status == tree.StatusRunning {
+							sawRunningNode = c
+							break
+						}
+					}
+					if sawRunningNode != nil {
+						break
+					}
+				}
+			}
 			if m.state == stateIdle {
 				aborted = true
 			}
@@ -195,6 +225,15 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 	// "canceled" or a non-nil ExitErr on the RunFinished event.
 	if !sawCancelMarker {
 		t.Error("abort must produce a cancel marker (EventRunError 'canceled' or non-nil ExitErr)")
+	}
+	// A node observed in StatusRunning before the cancel must be reverted to
+	// NotRun by the canceled finish (the userCanceled-gated ResetToNotRun).
+	if sawRunningNode != nil {
+		if got := sawRunningNode.Status; got != tree.StatusNotRun {
+			t.Errorf("node %q status after abort = %v, want NotRun (reverted by the canceled finish)", sawRunningNode.FullName, got)
+		}
+	} else {
+		t.Log("no node observed in StatusRunning before the cancel; the revert assertion was not exercised")
 	}
 	for _, pkg := range m.tree.Root.Children {
 		for _, c := range pkg.Children {
@@ -243,23 +282,47 @@ func TestIntegrationStaleUserCanceledDoesNotWipeStatuses(t *testing.T) {
 	}
 }
 
-// TestIntegrationRunStartedMsgClearsUserCanceled verifies that userCanceled
-// is reset to false when a new run starts, so a stale flag from a previous
-// canceled run cannot affect the next run.
+// TestIntegrationRunStartedMsgClearsUserCanceled verifies that a real runNode
+// call clears userCanceled, so a stale flag from a previous canceled run
+// cannot affect the next run.
 func TestIntegrationRunStartedMsgClearsUserCanceled(t *testing.T) {
 	m := fixtureModel(t)
-	// Simulate a stale flag left over from a previous run.
+	// Simulate a stale flag left over from a previous canceled run.
 	m.userCanceled = true
-	// A new run starts: userCanceled must be reset.
-	m.state = stateRunning // as set by runNode
-	m.Update(runStartedMsg{})
-	// The flag is not directly set by runStartedMsg (runNode sets it to false
-	// before the command runs); verify the invariant by checking it was false
-	// at run-start time. Since we can't observe the intermediate state, just
-	// verify the flag is false after we manually simulate what runNode does.
-	m.userCanceled = false // runNode does this
+
+	// A real run: runNode clears userCanceled when it starts the run.
+	runCmd := m.runAll()
+	if runCmd == nil {
+		t.Fatal("runAll returned a nil command")
+	}
+	switch msg := runCmd().(type) {
+	case runStartedMsg:
+		m.Update(msg)
+	case runErrMsg:
+		t.Fatalf("run did not start: %v", msg.err)
+	default:
+		t.Fatalf("run command returned %T, want runStartedMsg", msg)
+	}
 	if m.userCanceled {
-		t.Error("userCanceled must be false at run start")
+		t.Error("userCanceled must be false after a real run starts (runNode clears it)")
+	}
+	if m.state != stateRunning {
+		t.Fatalf("state after run start = %v, want running", m.state)
+	}
+	// Drain to completion so the run does not leak into other tests.
+	for {
+		select {
+		case ev, ok := <-m.runner.Events():
+			if !ok {
+				return
+			}
+			m.Update(ev)
+			if m.state == stateIdle {
+				return
+			}
+		case <-time.After(30 * time.Second):
+			return
+		}
 	}
 }
 
@@ -299,7 +362,7 @@ func TestIntegrationUnreadBufferDoesNotWedgeTUI(t *testing.T) {
 				close(done)
 				return
 			}
-			m.Update(eventMsg{ev: ev})
+			m.Update(ev)
 			if m.state == stateIdle {
 				close(done)
 				return

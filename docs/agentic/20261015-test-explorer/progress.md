@@ -48,3 +48,38 @@
 - [decision] 30 s discovery timeout (I8, Q9): new behavior added during Task 4 to prevent a stalled go toolchain from leaving an empty tree forever. Not in the original plan; documented in Init's doc comment and in the README (indirectly, via the "on launch" paragraph). The timeout is tied to the Init cmd's context, not the program lifecycle; if the user quits during discovery the child runs up to 30 s (acceptable for MVP, documented in Init's doc comment).
 - [decision] filepath.Abs normalization in Runner.New (I9): New() resolves a relative workDir to an absolute path so discovery and runs always target the same directory even if the process cwd changes later. If filepath.Abs fails (unlikely on a valid path), the original relative path is kept — this is a safe fallback, not a bug. Not a plan change; documented in New's doc comment.
 - [decision] Discover(ctx, dir) signature (I4, plan sketch): the plan's Data Structures sketch showed `Discover(ctx)` with one argument; the implementation uses `Discover(ctx, dir string)` where dir defaults to r.workDir when empty. This is strictly more flexible (allows discovering a subdirectory of the module root) and the plan sketch has been amended to match.
+
+## Step 5 (Agent Review) — Iteration 3 decisions
+
+- [decision] buildArgs rejects mixed empty/non-empty Run values (Q1): the
+  "any empty Run disables -run for the whole invocation" rule meant a mixed
+  caller could silently over-run other packages. Rejected with an error
+  rather than documented as a footgun; the TUI's targetsFor never mixes
+  (all-or-nothing sets), so no caller is affected.
+- [decision] killKilled is a per-Runner atomic.Int32, not a package-global
+  map (Q4+S4+S8): the map was unbounded for long-lived embedding processes.
+  The Runner is the only owner of its kill-once state; the field is written
+  by the cancellation watcher and read by killProcessGroup on the same
+  goroutine, so no synchronization is needed (atomic only for
+  test-observability). The done-gate in run.go is kept (it covers the
+  cancel-after-finish case; the kill-once guard covers the
+  kill-racing-Wait-reap case).
+- [decision] eventMsg wrapper removed; Update switches on runner.Event
+  directly (S11): the wrapper only added a type-assertion hop per event and
+  a separate type for no benefit; runner is not coupled to bubbletea, so a
+  runner.Event value is a valid tea.Msg.
+- [decision] waitForActivity's closed-channel arm removed (S3): the runner
+  never closes its events channel, so the arm was dead code; the re-arm
+  invariant in Update is the load-bearing pin (T1/T7 tests).
+- [decision] outputBuffer.Lines() and Follow() removed; tests use the
+  internal fields directly (S10): both were only used by tests and are
+  implementation details.
+- [decision] outputBuffer.View no longer re-derives follow from a clamped
+  scroll (S6): the clamp-to-bottom case now sets follow explicitly (it is
+  the only other way into follow besides PageDown/Reset), so the
+  re-derivation was a second source of the same invariant.
+- [decision] markRunning walks KindTest and KindSubtest descendants (Q2): a
+  top-level test inserted mid-run by InsertTest (e.g. a test name containing
+  "/" that is a single test node, not a subtest) stays NotRun until its
+  first event; walking the descendants keeps the "every node under a
+  running target is Running or terminal" invariant.

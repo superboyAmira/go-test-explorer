@@ -45,6 +45,12 @@ type Model struct {
 	// a normally (non-canceled) finished run leaves statuses untouched.
 	userCanceled bool
 
+	// runAccepted is true from runStartedMsg until the run ends (the
+	// terminating EventRunFinished or a too-late runErrMsg clears it); it
+	// gates the runErrMsg revert so a late validation error cannot wipe the
+	// statuses delivered by an accepted run.
+	runAccepted bool
+
 	// err is the last update-level error (discovery failure, run validation
 	// error), shown in the status bar.
 	err error
@@ -81,6 +87,3 @@ type runStartedMsg struct{}
 // runErrMsg carries a synchronous Run validation error (already running, no
 // targets, canceled context).
 type runErrMsg struct{ err error }
-
-// eventMsg wraps a single runner.Event drained from the events channel.
-type eventMsg struct{ ev runner.Event }

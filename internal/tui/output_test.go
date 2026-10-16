@@ -46,7 +46,7 @@ func TestOutputBufferFollowEmptyPadsBlank(t *testing.T) {
 	if got[0] != "" || got[1] != "" {
 		t.Fatalf("empty buffer rows = %q, want two blank", got)
 	}
-	if !b.Follow() {
+	if !b.follow {
 		t.Fatal("empty buffer should still be in follow mode")
 	}
 }
@@ -59,8 +59,8 @@ func TestOutputBufferPageUpFreezesFollow(t *testing.T) {
 	b.View(20, 4) // record window height 4; pageSize = 3
 
 	b.PageUp()
-	if b.Follow() {
-		t.Fatal("Follow must be false after PageUp")
+	if b.follow {
+		t.Fatal("follow must be false after PageUp")
 	}
 	// Scroll 3 up from the bottom: first visible line = 10-4-3 = 3 -> L3..L6.
 	got := trimRows(b.View(20, 4))
@@ -85,8 +85,8 @@ func TestOutputBufferPageDownResumesFollowAtBottom(t *testing.T) {
 	b.PageUp() // scroll=3, follow=false
 	b.PageDown()
 
-	if !b.Follow() {
-		t.Fatal("Follow must be true after scrolling back to the bottom")
+	if !b.follow {
+		t.Fatal("follow must be true after scrolling back to the bottom")
 	}
 	got := trimRows(b.View(20, 4))
 	assertStrings(t, got, []string{"L6", "L7", "L8", "L9"})
@@ -116,11 +116,11 @@ func TestOutputBufferResetClearsAndReturnsToFollow(t *testing.T) {
 	b.PageUp()
 
 	b.Reset()
-	if !b.Follow() {
+	if !b.follow {
 		t.Fatal("Reset must return to follow mode")
 	}
-	if len(b.Lines()) != 0 {
-		t.Fatalf("Reset left %d lines, want 0", len(b.Lines()))
+	if len(b.lines) != 0 {
+		t.Fatalf("Reset left %d lines, want 0", len(b.lines))
 	}
 	got := trimRows(b.View(20, 2))
 	if len(got) != 2 || got[0] != "" || got[1] != "" {

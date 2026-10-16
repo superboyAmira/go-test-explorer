@@ -58,6 +58,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case runStartedMsg:
 		// Run was accepted: begin draining the events channel.
+		m.runAccepted = true
 		return m, waitForActivity(m.runner.Events())
 
 	case runErrMsg:
@@ -67,12 +68,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// started; leaving the flag set would apply the canceled-finish
 		// revert (ResetToNotRun) to the NEXT run's normal finish.
 		m.userCanceled = false
-		m.tree.ResetToNotRun()
+		m.runAccepted = false
+		// Reset only the nodes this cycle marked Running: when the run was
+		// accepted (runAccepted) its terminating EventRunFinished already
+		// handled the revert, so a too-late runErrMsg must not wipe the
+		// statuses delivered by a canceled run.
+		if !m.runAccepted {
+			m.tree.ResetToNotRun()
+		}
 		m.err = msg.err
 		return m, nil
 
-	case eventMsg:
-		m.applyEvent(msg.ev)
+	case runner.Event:
+		// runner.Event is the message type of the drained run events (the
+		// runner package is not coupled to bubbletea, but a channel of
+		// runner.Event is a valid tea.Msg; the wrapper type would only
+		// add a type-assertion hop per event).
+		m.applyEvent(msg)
 		// Re-arm the drain unconditionally on every event while a run is
 		// in progress: each drained event must be followed by another
 		// waitForActivity cmd, otherwise the run's terminating
@@ -157,18 +169,12 @@ func (m *Model) updateDiscovery(msg discoveryMsg) (tea.Model, tea.Cmd) {
 }
 
 // waitForActivity returns a cmd that blocks on the events channel until the
-// next Event arrives and delivers it as an eventMsg. This is the non-blocking
-// "there is activity" pattern: from the bubbletea perspective the cmd is just
-// an async operation that never blocks the event loop.
+// next Event arrives and delivers it as a runner.Event message. This is the
+// non-blocking "there is activity" pattern: from the bubbletea perspective the
+// cmd is just an async operation that never blocks the event loop.
 func waitForActivity(ch <-chan runner.Event) tea.Cmd {
 	return func() tea.Msg {
-		ev, ok := <-ch
-		if !ok {
-			// The runner never closes its channel; a closed channel is an
-			// unexpected failure of the run plumbing.
-			return runErrMsg{err: errors.New("tui: events channel closed")}
-		}
-		return eventMsg{ev: ev}
+		return <-ch
 	}
 }
 
@@ -229,7 +235,9 @@ func (m *Model) targetsFor(n *tree.Node) []runner.Target {
 // markRunning flips the affected nodes to Running, mirroring the targets that
 // runNode will start. Package status is derived (StatusOf), not stored, so only
 // test/subtest nodes are set. For the root/all case every package's top-level
-// tests are marked.
+// tests are marked. A subtest inserted mid-run by InsertTest/InsertSubtest is
+// also walked (not just the direct test children), so a node created while the
+// run is in flight starts out Running instead of NotRun until its first event.
 func (m *Model) markRunning(n *tree.Node) {
 	if n == nil || n == m.tree.Root {
 		if m.tree.Root == nil {
@@ -238,7 +246,7 @@ func (m *Model) markRunning(n *tree.Node) {
 		for _, pkg := range m.tree.Root.Children {
 			for _, c := range pkg.Children {
 				if c.Kind == tree.KindTest {
-					c.Status = tree.StatusRunning
+					m.walkRunning(c)
 				}
 			}
 		}
@@ -248,11 +256,26 @@ func (m *Model) markRunning(n *tree.Node) {
 	case tree.KindPackage:
 		for _, c := range n.Children {
 			if c.Kind == tree.KindTest {
-				c.Status = tree.StatusRunning
+				m.walkRunning(c)
 			}
 		}
 	case tree.KindTest, tree.KindSubtest:
-		n.Status = tree.StatusRunning
+		m.walkRunning(n)
+	}
+}
+
+// walkRunning sets n and every test-like descendant (KindTest or KindSubtest)
+// to Running. Walking KindTest too covers top-level test names that contain a
+// "/" (a single test node, not a subtest chain): the -run regexp matches only
+// the test name, so such a node is not actually re-run, but marking it is
+// harmless and keeps the invariant "every node under a running target is
+// Running or terminal".
+func (m *Model) walkRunning(n *tree.Node) {
+	n.Status = tree.StatusRunning
+	for _, c := range n.Children {
+		if c.Kind == tree.KindTest || c.Kind == tree.KindSubtest {
+			m.walkRunning(c)
+		}
 	}
 }
 
@@ -294,6 +317,7 @@ func (m *Model) applyEvent(ev runner.Event) {
 		m.state = stateIdle
 		m.cancel = nil
 		m.userCanceled = false
+		m.runAccepted = false
 	}
 }
 

@@ -97,7 +97,8 @@ type Tree struct {
 	Cursor *Node
 
 	// byID indexes every node by its ID for O(1) Find lookups. It is
-	// repopulated by SetPackages and kept in sync by InsertSubtest.
+	// repopulated by SetPackages and kept in sync by InsertSubtest and
+	// InsertTest.
 	byID map[string]*Node
 }
 
@@ -144,6 +145,74 @@ func (t *Tree) SetPackages(pkgs []string, tests map[string][]string) {
 	}
 }
 
+// ensurePackageNode returns the package node for pkg, creating it (collapsed,
+// with no tests) when it is not in the tree yet.
+func (t *Tree) ensurePackageNode(pkg string) *Node {
+	pkgNode := t.Find(pkg)
+	if pkgNode != nil {
+		return pkgNode
+	}
+	pkgNode = &Node{
+		ID:      pkg,
+		Kind:    KindPackage,
+		Name:    pkg,
+		PkgPath: pkg,
+		Parent:  t.Root,
+	}
+	if t.byID == nil {
+		t.byID = map[string]*Node{}
+	}
+	t.byID[pkgNode.ID] = pkgNode
+	t.Root.Children = append(t.Root.Children, pkgNode)
+	return pkgNode
+}
+
+// chainNode walks (or creates) the test/subtest node for the full test-name
+// path path under pkg and returns it. The first segment of path is a
+// top-level test (KindTest); each further segment is a subtest (KindSubtest).
+// Missing intermediate nodes are created as needed. The path must be non-empty
+// with no empty segments; callers guard that.
+func (t *Tree) chainNode(pkg, path string) *Node {
+	pkgNode := t.ensurePackageNode(pkg)
+	cur := pkgNode
+	full := ""
+	for _, seg := range strings.Split(path, "/") {
+		if full != "" {
+			full += "/"
+		}
+		full += seg
+		id := testID(pkg, full)
+		var child *Node
+		for _, c := range cur.Children {
+			if c.ID == id {
+				child = c
+				break
+			}
+		}
+		if child == nil {
+			kind := KindSubtest
+			if full == seg {
+				kind = KindTest
+			}
+			child = &Node{
+				ID:       id,
+				Kind:     kind,
+				Name:     seg,
+				FullName: full,
+				PkgPath:  pkg,
+				Parent:   cur,
+			}
+			if t.byID == nil {
+				t.byID = map[string]*Node{}
+			}
+			t.byID[id] = child
+			cur.Children = append(cur.Children, child)
+		}
+		cur = child
+	}
+	return cur
+}
+
 // InsertSubtest adds a subtest under an existing parent test of pkg and returns
 // the created (or already existing) node.
 //
@@ -161,100 +230,31 @@ func (t *Tree) InsertSubtest(pkg, parentFullName, name string) *Node {
 	if pkg == "" || name == "" || strings.Trim(name, "/") == "" {
 		return nil
 	}
-	pkgNode := t.Find(pkg)
-	if pkgNode == nil {
-		return nil
-	}
-	cur := pkgNode
 	if parentFullName != "" {
+		if t.Find(pkg) == nil {
+			return nil
+		}
 		parent := t.Find(testID(pkg, parentFullName))
 		if parent == nil {
 			return nil
 		}
-		cur = parent
+		return t.chainNode(pkg, parentFullName+"/"+name)
 	}
-	full := parentFullName
-	for _, seg := range strings.Split(name, "/") {
-		if seg == "" {
-			continue
-		}
-		if full != "" {
-			full += "/"
-		}
-		full += seg
-		id := testID(pkg, full)
-		var child *Node
-		for _, c := range cur.Children {
-			if c.ID == id {
-				child = c
-				break
-			}
-		}
-		if child == nil {
-			child = &Node{
-				ID:       id,
-				Kind:     KindSubtest,
-				Name:     seg,
-				FullName: full,
-				PkgPath:  pkg,
-				Parent:   cur,
-			}
-			if t.byID == nil {
-				t.byID = map[string]*Node{}
-			}
-			t.byID[id] = child
-			cur.Children = append(cur.Children, child)
-		}
-		cur = child
-	}
-	return cur
+	// No parent: the subtest chain starts at the top-level test of pkg.
+	return t.chainNode(pkg, name)
 }
 
 // InsertTest adds a top-level test node under the package pkg (creating the
 // package node if absent) and returns the created (or already existing) node.
 // This is the counterpart of InsertSubtest for top-level test names that
-// discovery missed (e.g. a test added after discovery ran). The node is
-// created with KindTest; idempotent (re-inserting an existing name returns
-// the existing node).
+// discovery missed (e.g. a test added after discovery ran; the TUI inserts one
+// on the fly when its run event arrives). The node is created with KindTest;
+// idempotent (re-inserting an existing name returns the existing node).
 func (t *Tree) InsertTest(pkg, name string) *Node {
 	if pkg == "" || name == "" {
 		return nil
 	}
-	pkgNode := t.Find(pkg)
-	if pkgNode == nil {
-		pkgNode = &Node{
-			ID:      pkg,
-			Kind:    KindPackage,
-			Name:    pkg,
-			PkgPath: pkg,
-			Parent:  t.Root,
-		}
-		if t.byID == nil {
-			t.byID = map[string]*Node{}
-		}
-		t.byID[pkgNode.ID] = pkgNode
-		t.Root.Children = append(t.Root.Children, pkgNode)
-	}
-	id := testID(pkg, name)
-	for _, c := range pkgNode.Children {
-		if c.ID == id {
-			return c
-		}
-	}
-	tn := &Node{
-		ID:       id,
-		Kind:     KindTest,
-		Name:     name,
-		FullName: name,
-		PkgPath:  pkg,
-		Parent:   pkgNode,
-	}
-	if t.byID == nil {
-		t.byID = map[string]*Node{}
-	}
-	t.byID[id] = tn
-	pkgNode.Children = append(pkgNode.Children, tn)
-	return tn
+	return t.chainNode(pkg, name)
 }
 
 // SetStatus sets status on exactly the node whose ID matches id. If no such
@@ -266,8 +266,8 @@ func (t *Tree) SetStatus(id string, status Status) {
 }
 
 // Find returns the node with the exact ID, or nil if there is no such node.
-// Lookups are O(1) through the byID index maintained by SetPackages and
-// InsertSubtest.
+// Lookups are O(1) through the byID index maintained by SetPackages,
+// InsertSubtest and InsertTest.
 func (t *Tree) Find(id string) *Node {
 	if id == "" || t.byID == nil {
 		return nil

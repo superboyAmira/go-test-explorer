@@ -487,3 +487,93 @@ func TestFindGuards(t *testing.T) {
 		t.Fatal("Find returned a node for a missing ID")
 	}
 }
+
+func TestInsertTest(t *testing.T) {
+	tree := testTree()
+
+	// Create a test under an existing package.
+	n1 := tree.InsertTest("example.com/a", "TestNew")
+	if n1 == nil {
+		t.Fatal("InsertTest returned nil for a valid insert")
+	}
+	if n1.Kind != KindTest {
+		t.Fatalf("InsertTest Kind = %v, want KindTest", n1.Kind)
+	}
+	if n1.FullName != "TestNew" || n1.Name != "TestNew" {
+		t.Fatalf("InsertTest node = %+v, want FullName/Name TestNew", n1)
+	}
+	if n1.PkgPath != "example.com/a" {
+		t.Fatalf("InsertTest PkgPath = %q, want example.com/a", n1.PkgPath)
+	}
+	if n1.Parent == nil || n1.Parent.ID != "example.com/a" {
+		t.Fatalf("InsertTest parent = %+v, want the package node", n1.Parent)
+	}
+	// Idempotent: re-inserting returns the same node, no duplicate children.
+	n2 := tree.InsertTest("example.com/a", "TestNew")
+	if n2 != n1 {
+		t.Fatalf("second InsertTest = %p, want the same node %p", n2, n1)
+	}
+	pkgA := tree.Find("example.com/a")
+	if count := len(pkgA.Children); count != 3 {
+		t.Fatalf("pkgA children = %d, want 3 (TestOne, TestTwo, TestNew)", count)
+	}
+	// The byID index is in sync.
+	if tree.Find("example.com/a::TestNew") != n1 {
+		t.Error("byID index does not resolve the inserted test")
+	}
+
+	// A test under a missing package creates the package node too.
+	n3 := tree.InsertTest("example.com/newpkg", "TestX")
+	if n3 == nil {
+		t.Fatal("InsertTest under a missing package returned nil")
+	}
+	pkgNew := tree.Find("example.com/newpkg")
+	if pkgNew == nil {
+		t.Fatal("missing package node was not created")
+	}
+	if pkgNew.Kind != KindPackage || len(pkgNew.Children) != 1 {
+		t.Fatalf("created package = kind %v children %d, want KindPackage/1", pkgNew.Kind, len(pkgNew.Children))
+	}
+	if n3.Parent != pkgNew {
+		t.Fatal("TestX parent is not the created package node")
+	}
+	// The created package is a child of the root and stays collapsed.
+	if pkgNew.Parent != tree.Root || pkgNew.Expanded {
+		t.Fatalf("created package parent/expanded = %p/%v, want root/collapsed", pkgNew.Parent, pkgNew.Expanded)
+	}
+	// Re-inserting an existing test under the created package is idempotent.
+	if n4 := tree.InsertTest("example.com/newpkg", "TestX"); n4 != n3 {
+		t.Fatal("second InsertTest under the created package returned a different node")
+	}
+
+	// Empty package or name is invalid: nil, and nothing changes.
+	if n := tree.InsertTest("", "TestY"); n != nil {
+		t.Fatalf("InsertTest(\"\", ...) = %+v, want nil", n)
+	}
+	if n := tree.InsertTest("example.com/a", ""); n != nil {
+		t.Fatalf("InsertTest(..., \"\") = %+v, want nil", n)
+	}
+	if count := len(tree.Find("example.com/a").Children); count != 3 {
+		t.Fatalf("invalid inserts changed the child count to %d, want 3", count)
+	}
+}
+
+func TestInsertSubtestWithoutParent(t *testing.T) {
+	tree := testTree()
+	// A chain whose first segment is a top-level test: it is created as
+	// KindTest, the rest as KindSubtest (no parent required).
+	node := tree.InsertSubtest("example.com/a", "", "TestT/a/b")
+	if node == nil {
+		t.Fatal("InsertSubtest with empty parent returned nil")
+	}
+	top := tree.Find("example.com/a::TestT")
+	if top == nil || top.Kind != KindTest {
+		t.Fatalf("first-segment node = %+v, want a KindTest node", top)
+	}
+	if node.FullName != "TestT/a/b" || node.Kind != KindSubtest {
+		t.Fatalf("chain end = %s/%v, want TestT/a/b KindSubtest", node.FullName, node.Kind)
+	}
+	if tree.Find("example.com/a::TestT/a") == nil {
+		t.Error("intermediate node TestT/a missing")
+	}
+}

@@ -94,3 +94,19 @@
 - cost_notes: cancel-path races (Q1/Q2), Model cmd race (Q5), ResetToNotRun on failed run (Q3) fixed; 18 new deterministic tests; -race clean; Q4 residual documented as plan semantics
 - artifacts: commit b08a79a
 - next: Step 5 iteration 2 (all five reviewers again)
+
+### Stage report — Step 5 · Agent Review (iteration 2)
+- status: in progress (iteration 2 fixed; iteration 3 pending reviewers)
+- model_parent: coder
+- models_subagents: ['coder-medium' x5 reviewers, 'coder' fixer]
+- agents_used: [agentic-loop-quality, agentic-loop-implementation, agentic-loop-testing, agentic-loop-documentation, agentic-loop-simplification, agentic-loop-fixer]
+- tools: Agent x6 / Bash x6
+- files_touched: 19 (update/model/view/output, run/runner/discover/kill_unix/kill_windows/events, tree.go, 3 test files, README, plan, progress.md)
+- tokens: subagents ~160k est. (5 reviewers + fixer)
+- context: n/a (ledger window)
+- wall_time: ~40m (reviewers ~3m parallel + fixer ~35m)
+- gate: pass (label 5, 1 run, 0 red) after fixer
+- findings: total 47 / accepted 47 / rejected 0 (quality 13/13, implementation 10/10, testing 8/8, documentation 6/6, simplification 6/6)
+- cost_notes: Q1 CRITICAL drain invariant fixed (re-arm while running; unread-buffer regression test); stale userCanceled wiped statuses (Q11/T1/S4); late-cancel pgid reuse gated (Q6/S2); 7 new tests; I-batch deviations logged + plan text amended; commit c96648f
+- artifacts: commit c96648f
+- next: Step 5 iteration 3 (all five reviewers again) or no-progress termination

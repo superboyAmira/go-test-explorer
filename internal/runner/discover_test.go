@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"context"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestDiscoverFixtureModule(t *testing.T) {
 
 	wantTests := map[string][]string{
 		"example.com/fakemod/pkg1": {"TestPasses", "TestSkipped", "TestWithSubtests"},
-		"example.com/fakemod/pkg2": {"TestFails"},
+		"example.com/fakemod/pkg2": {"TestFails", "TestSleeps"},
 	}
 	if len(tests) != len(wantTests) {
 		t.Fatalf("tests = %v, want %v", tests, wantTests)
@@ -60,8 +61,8 @@ func TestDiscoverFixtureModule(t *testing.T) {
 	if names := tests["example.com/fakemod/pkg1"]; names[0] != "TestPasses" || names[1] != "TestSkipped" || names[2] != "TestWithSubtests" {
 		t.Errorf("tests[pkg1] contents = %q, want the pkg1 fixture tests", names)
 	}
-	if names := tests["example.com/fakemod/pkg2"]; len(names) != 1 || names[0] != "TestFails" {
-		t.Errorf("tests[pkg2] contents = %q, want [TestFails]", names)
+	if names := tests["example.com/fakemod/pkg2"]; len(names) != 2 || names[0] != "TestFails" || names[1] != "TestSleeps" {
+		t.Errorf("tests[pkg2] contents = %q, want [TestFails TestSleeps]", names)
 	}
 
 	// pkgnotests has production code but no test files; -list reports it as
@@ -160,5 +161,57 @@ func writeFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestParseListOutputBuildNoiseFlush(t *testing.T) {
+	// A build-failure package (its names followed by a FAIL marker) must not
+	// steal the next package's names: the flush-without-attribution path.
+	out := strings.Join([]string{
+		"TestA",
+		"TestB",
+		"FAIL\texample.com/fakemod/pkgbad\t[build failed]",
+		"",
+		"TestC",
+		"ok  \texample.com/fakemod/pkg1\t0.01s",
+	}, "\n")
+	pkgs, tests := parseListOutput(bufio.NewScanner(strings.NewReader(out)))
+	if len(pkgs) != 1 || pkgs[0] != "example.com/fakemod/pkg1" {
+		t.Fatalf("pkgs = %q, want [example.com/fakemod/pkg1]", pkgs)
+	}
+	got := tests["example.com/fakemod/pkg1"]
+	if len(got) != 1 || got[0] != "TestC" {
+		t.Fatalf("tests[pkg1] = %q, want [TestC] (the failed package's names must not leak)", got)
+	}
+	if len(tests) != 1 {
+		t.Fatalf("tests = %v, want exactly one package", tests)
+	}
+}
+
+func TestParseListOutputSummaryWithoutTab(t *testing.T) {
+	// A summary line without a tab-separated path cannot be attributed: the
+	// package is skipped rather than misparsed.
+	out := strings.Join([]string{
+		"TestA",
+		"ok  example.com/fakemod/pkg1 0.01s", // no tab
+}, "\n")
+	pkgs, tests := parseListOutput(bufio.NewScanner(strings.NewReader(out)))
+	if len(pkgs) != 0 {
+		t.Fatalf("pkgs = %q, want empty (no tab -> no path)", pkgs)
+	}
+	if len(tests) != 0 {
+		t.Fatalf("tests = %v, want empty", tests)
+	}
+}
+
+func TestSummaryPath(t *testing.T) {
+	if pkg, ok := summaryPath("ok  \texample.com/fakemod/pkg1\t0.034s"); !ok || pkg != "example.com/fakemod/pkg1" {
+		t.Fatalf("summaryPath(ok line) = %q, %v, want the path and true", pkg, ok)
+	}
+	if pkg, ok := summaryPath("ok without tab"); ok || pkg != "" {
+		t.Fatalf("summaryPath(no tab) = %q, %v, want false", pkg, ok)
+	}
+	if pkg, ok := summaryPath("ok \t"); ok || pkg != "" {
+		t.Fatalf("summaryPath(empty path) = %q, %v, want false", pkg, ok)
 	}
 }

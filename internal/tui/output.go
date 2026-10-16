@@ -2,12 +2,12 @@ package tui
 
 import (
 	"strings"
-	"unicode/utf8"
 )
 
-// outputBuffer is the single global buffer of the active/last test run. The
-// right pane always renders it (there are no per-node buffers in the MVP). It
-// is appended to on every EventOutput and cleared when a new run starts.
+// outputBuffer is the unbounded scrollback of the active/last test run with a
+// windowed view: the right pane always renders the visible window (there are
+// no per-node buffers in the MVP). It is appended to on every EventOutput and
+// cleared when a new run starts.
 //
 // It implements a follow-mode auto-scrolling window: by default new lines push
 // the view to the bottom; PageUp/PageDown steal the scroll and freeze it; the
@@ -46,16 +46,6 @@ func (b *outputBuffer) Reset() {
 	b.follow = true
 	b.scroll = 0
 }
-
-// Lines returns a copy of the buffered lines, for tests and status inspection.
-func (b *outputBuffer) Lines() []string {
-	out := make([]string, len(b.lines))
-	copy(out, b.lines)
-	return out
-}
-
-// Follow reports whether the buffer is currently pinned to the bottom.
-func (b *outputBuffer) Follow() bool { return b.follow }
 
 // PageUp scrolls the window up by one page (with one line of overlap) and
 // leaves follow mode.
@@ -102,6 +92,9 @@ func (b *outputBuffer) View(width, height int) string {
 	if maxScroll < 0 {
 		maxScroll = 0
 	}
+	// A window-shrink clamp brings the scroll to the bottom; that is the
+	// bottom, so follow mode resumes (the only other way into follow is
+	// PageDown, which sets it explicitly).
 	if b.scroll > maxScroll {
 		b.scroll = maxScroll
 		if b.scroll == 0 {
@@ -128,19 +121,9 @@ func (b *outputBuffer) View(width, height int) string {
 			sb.WriteString(pad)
 			continue
 		}
-		line := b.lines[first+row]
+		line := truncateRune(b.lines[first+row], width)
 		if len(line) < width {
 			line += pad[:width-len(line)]
-		} else if len(line) > width {
-			// Never split a multi-byte rune at the truncation point: back up
-			// to the start of the last fully fitting rune. Use a local cut so
-			// the shared width (used for padLine padding of later rows) is
-			// untouched.
-			cut := width
-			for cut > 0 && !utf8.RuneStart(line[cut]) {
-				cut--
-			}
-			line = line[:cut]
 		}
 		sb.WriteString(line)
 	}

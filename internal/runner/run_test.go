@@ -388,7 +388,6 @@ func TestBuildArgs(t *testing.T) {
 	pkgs, runRe, err := buildArgs([]Target{
 		{Pkg: "b/pkg", Run: "^(T2)$"},
 		{Pkg: "a/pkg", Run: "^(T1)$"},
-		{Pkg: "a/pkg"},
 	})
 	if err != nil {
 		t.Fatalf("buildArgs: %v", err)
@@ -398,6 +397,19 @@ func TestBuildArgs(t *testing.T) {
 	}
 	if want := "^(T1)$|^(T2)$"; runRe != want {
 		t.Errorf("runRe = %q, want %q (union, deterministic order)", runRe, want)
+	}
+	// Dedup: duplicate packages across targets collapse into one positional
+	// argument.
+	pkgs, _, err = buildArgs([]Target{
+		{Pkg: "b/pkg", Run: "^(T2)$"},
+		{Pkg: "a/pkg", Run: "^(T1)$"},
+		{Pkg: "a/pkg", Run: "^(T1)$"},
+	})
+	if err != nil {
+		t.Fatalf("buildArgs dedup: %v", err)
+	}
+	if want := []string{"a/pkg", "b/pkg"}; strings.Join(pkgs, ",") != strings.Join(want, ",") {
+		t.Errorf("dedup pkgs = %q, want %q", pkgs, want)
 	}
 
 	pkgs, runRe, err = buildArgs([]Target{{Pkg: "a/pkg"}})
@@ -568,7 +580,7 @@ func TestKillProcessGroupNilProcess(t *testing.T) {
 	if cmd.Process != nil {
 		t.Fatal("a not-started cmd unexpectedly has a Process")
 	}
-	killProcessGroup(cmd) // must not panic
+	killProcessGroup(New(""), cmd) // must not panic
 }
 
 func TestRunCancelKillsProcessGroup(t *testing.T) {
@@ -673,5 +685,43 @@ func TestStreamWGDrainedAfterStream(t *testing.T) {
 		// Success: wg is drained.
 	case <-time.After(5 * time.Second):
 		t.Fatal("wg.Wait blocked after stream returned; wg.Done was not called")
+	}
+}
+
+// TestRunCancelAfterFinishIsNoop pins the done-gate contract: canceling the
+// context AFTER a run has finished normally must be a no-op (no spurious
+// EventRunError, and a subsequent run works).
+func TestRunCancelAfterFinishIsNoop(t *testing.T) {
+	r := New(fixtureDir(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestPasses)$"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	evs := drainEvents(t, r.Events())
+	if fin := eventsFor(evs, EventRunFinished); len(fin) != 1 || fin[0].ExitErr != nil {
+		t.Fatalf("first run finished = %v, want exactly one with nil ExitErr", fin)
+	}
+
+	// Cancel AFTER the run finished: the done-gate must make the watcher a
+	// no-op (no kill, no spurious cancel event).
+	cancel()
+	// No further EventRunError may be sent: nothing should arrive after the
+	// finished run.
+	select {
+	case ev := <-r.Events():
+		t.Fatalf("unexpected event after cancel-after-finish: %v", ev)
+	case <-time.After(2 * time.Second):
+		// Success: nothing was sent.
+	}
+
+	// A subsequent run on a fresh context must work.
+	if err := r.Run(context.Background(), []Target{{Pkg: "example.com/fakemod/pkg1", Run: "^(TestPasses)$"}}); err != nil {
+		t.Fatalf("Run after cancel-after-finish: %v", err)
+	}
+	evs2 := drainEvents(t, r.Events())
+	if passed := eventsFor(evs2, EventTestPassed); len(passed) != 1 {
+		t.Errorf("second run passed = %v, want exactly one", passed)
 	}
 }

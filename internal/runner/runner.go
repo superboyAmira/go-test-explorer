@@ -8,6 +8,7 @@ import (
 	"context"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 )
 
 // Runner executes go test in workDir and streams typed Events. It is safe
@@ -17,6 +18,10 @@ type Runner struct {
 
 	mu      sync.Mutex
 	running bool
+
+	// killKilled is the Runner's kill-once guard for the in-flight run's
+	// process group (see kill_unix.go); it is dropped with the Runner.
+	killKilled atomic.Int32
 
 	events chan Event
 	wg     sync.WaitGroup
@@ -39,10 +44,12 @@ func New(workDir string) *Runner {
 
 // Events returns the channel that receives Events from the latest run. It is
 // buffered (256); a slow consumer may observe the reader goroutine blocking
-// once the buffer fills. The channel is shared between runs and never closed.
-// The "exactly one EventRunFinished" guarantee holds only while a consumer is
-// actively draining the channel (the TUI re-arms waitForActivity on every
-// eventMsg while running, so the buffer cannot fill and stall the drain).
+// once the buffer fills, and events (including the terminating
+// EventRunFinished) are dropped rather than block when the buffer is full.
+// The channel is shared between runs and never closed. The "exactly one
+// EventRunFinished" guarantee holds only while a consumer is actively
+// draining the channel (the TUI re-arms its drain on every eventMsg while
+// running).
 func (r *Runner) Events() <-chan Event {
 	return r.events
 }
@@ -63,6 +70,11 @@ func (r *Runner) Running() bool {
 //
 // Packages without test files are omitted from both the list and the map.
 // A module with no tests at all is not an error: it yields empty results.
+//
+// Discover is all-or-nothing: if `go test -list` exits nonzero (e.g. one
+// package's test files fail to build), the whole call returns an error and
+// no partial results are reported; the build errors reach the caller through
+// the error's stderr content.
 func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, err error) {
 	if dir == "" {
 		dir = r.workDir

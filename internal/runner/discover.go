@@ -42,45 +42,9 @@ func discover(ctx context.Context, dir string) (pkgs []string, tests map[string]
 		return nil, nil, fmt.Errorf("discover: start go test: %w", err)
 	}
 
-	tests = map[string][]string{}
 	scan := bufio.NewScanner(stdout)
 	scan.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	// `go test -list` prints each package's test names first, then that
-	// package's summary line, so names are buffered until the header that
-	// closes them. Blank lines separate packages. A line that is neither a
-	// bare test name nor a recognized `ok`/`?` summary (e.g. `FAIL <pkg>
-	// [build failed]` or a `#` build-error line) is treated as a header: it
-	// flushes any pending names without attributing them, so a package that
-	// fails to build cannot steal the next package's names or vice versa.
-	var pending []string
-	for scan.Scan() {
-		line := scan.Text()
-		if line == "" {
-			continue
-		}
-		if isPkgHeader(line) {
-			// Packages with test files appear as `ok  <path>\t<elapsed>`;
-			// packages without test files appear as `?   <path>\t[no test
-			// files]`. Only the former can yield test names, so only the
-			// former is listed; a package with no listed names has no tests
-			// and is omitted per the contract.
-			if strings.HasPrefix(line, "ok ") && len(pending) > 0 {
-				if pkg, ok := pkgHeaderPath(line); ok {
-					tests[pkg] = pending
-					pkgs = append(pkgs, pkg)
-				}
-			}
-			pending = nil
-			continue
-		}
-		// A non-test-name, non-summary line (build failure marker etc.):
-		// flush pending without attributing them.
-		if isBuildNoise(line) {
-			pending = nil
-			continue
-		}
-		pending = append(pending, line)
-	}
+	pkgs, tests = parseListOutput(scan)
 
 	if scanErr := scan.Err(); scanErr != nil {
 		// Drain the process before reporting; stderr content is included below.
@@ -105,19 +69,69 @@ func discover(ctx context.Context, dir string) (pkgs []string, tests map[string]
 	return pkgs, tests, nil
 }
 
-// isPkgHeader reports whether line is a package summary line, e.g.
-// `ok  example.com/mod/pkg1  0.034s` or `?  example.com/mod/pkg2  [no test files]`.
-// These summaries start with a status word; listed test names never start
-// with "ok " or "? ", so the prefix identifies summary lines unambiguously.
-func isPkgHeader(line string) bool {
+// parseListOutput parses the line-oriented stdout of `go test -list '.*'
+// ./...` into a package list and a map from package path to its top-level
+// test names.
+//
+// `go test -list` prints each package's test names first, then that
+// package's summary line, so names are buffered (pending) until the summary
+// that closes them: an `ok  <path>\t<elapsed>` summary attributes the
+// pending names to <path> (the path is the second tab-separated field; a
+// summary without a readable path is skipped rather than misattributed). A
+// `?   <path>` summary carries no names (no test files) and is not listed.
+// A line that is neither a bare test name nor a recognized summary (e.g.
+// `FAIL <pkg> [build failed]` or a `#` build-error line) flushes any
+// pending names without attributing them, so a package that fails to build
+// cannot steal the next package's names or vice versa.
+func parseListOutput(scan *bufio.Scanner) (pkgs []string, tests map[string][]string) {
+	tests = map[string][]string{}
+	var pending []string
+	for scan.Scan() {
+		line := scan.Text()
+		if line == "" {
+			continue
+		}
+		if isPkgSummary(line) {
+			// Only `ok` summaries can yield test names (a package with test
+			// files); `?` summaries carry none and are not listed.
+			if hasSummaryNames(line) && len(pending) > 0 {
+				if pkg, ok := summaryPath(line); ok {
+					tests[pkg] = pending
+					pkgs = append(pkgs, pkg)
+				}
+			}
+			pending = nil
+			continue
+		}
+		// A non-test-name, non-summary line (build failure marker etc.):
+		// flush pending without attributing them.
+		if isBuildNoise(line) {
+			pending = nil
+			continue
+		}
+		pending = append(pending, line)
+	}
+	return pkgs, tests
+}
+
+// hasSummaryNames reports whether the summary line carries test names, i.e.
+// it is an `ok` summary (a package with test files).
+func hasSummaryNames(line string) bool { return strings.HasPrefix(line, "ok ") }
+
+// isPkgSummary reports whether line is a package summary line, e.g.
+// `ok  example.com/mod/pkg1  0.034s` or `?  example.com/mod/pkg2  [no test
+// files]`. These summaries start with a status word; listed test names never
+// start with "ok " or "? ", so the prefix identifies summary lines
+// unambiguously.
+func isPkgSummary(line string) bool {
 	return strings.HasPrefix(line, "ok ") || strings.HasPrefix(line, "? ")
 }
 
-// pkgHeaderPath extracts the package import path from a summary line
-// (second tab-separated field). It reports ok=false when the line has no tab
-// separator: the path cannot be determined reliably and the caller skips the
-// package rather than inventing one.
-func pkgHeaderPath(line string) (string, bool) {
+// summaryPath extracts the package import path from a summary line (second
+// tab-separated field). It reports ok=false when the line has no tab
+// separator or an empty path: the path cannot be determined reliably and the
+// caller skips the package rather than inventing one.
+func summaryPath(line string) (string, bool) {
 	fields := strings.Split(line, "\t")
 	if len(fields) < 2 {
 		return "", false
@@ -132,7 +146,7 @@ func pkgHeaderPath(line string) (string, bool) {
 // isBuildNoise reports whether line is a build-failure marker emitted by
 // `go test -list` when a package's test files fail to build (e.g. `FAIL
 // example.com/mod/pkg  [build failed]` or a `# ...` compile-error line).
-// These lines are not package summary lines (isPkgHeader) and not bare test
+// These lines are not package summary lines (isPkgSummary) and not bare test
 // names; without distinguishing them their names would leak into the next
 // package's pending list.
 func isBuildNoise(line string) bool {
