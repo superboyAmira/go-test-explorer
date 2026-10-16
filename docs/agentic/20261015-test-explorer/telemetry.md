@@ -126,3 +126,19 @@
 - cost_notes: drain re-arm contract pinned (T1/T7); abort test made deterministic (TestSleeps fixture, asserts userCanceled + revert); chain builder folded (S1); killedPGIDs -> per-Runner atomic; runErrMsg gated on runAccepted; plan text amended; commit 7a48e94
 - artifacts: commit 7a48e94
 - next: Step 5 termination decision (iteration 4 vs no-progress/declining findings) -> Phase 2 code smells
+
+### Stage report — Step 5 · Agent Review
+- status: done
+- model_parent: coder
+- models_subagents: ['claude-opus-5-5']
+- agents_used: ['agentic-loop-documentation x4 (11k tok)', 'agentic-loop-fixer x4 (132k tok)', 'agentic-loop-implementation x4 (28k tok)', 'agentic-loop-quality x4 (15k tok)', 'agentic-loop-simplification x4 (12k tok)', 'agentic-loop-testing x4 (15k tok)']
+- tools: Bash x26 / Agent x25 / Read x2
+- files_touched: 8 (internal/tui/{update,update_test,integration_test}.go, internal/runner/{run_test,discover_test}.go, docs/plans/completed/20261015-test-explorer.md, docs/agentic/20261015-test-explorer/progress.md, docs/agentic/20261015-test-explorer/telemetry.md)
+- tokens: parent in 0 / out 34,000 over 61 message(s); subagents in 0 / out 212,762 over 24 agent(s); total 246,762
+- context: n/a (no parent messages in window)
+- wall_time: 1h 42m 38s
+- gate: pass (last run; 4 run(s), 0 red)
+- findings: total 154 / accepted 150 / rejected 4 (quality 33/35, implementation 21/21, testing 44/45, documentation 21/21, simplification 31/32)
+- cost_notes: 4 iterations; convergence reached (iteration 4: quality + simplification NO ISSUES, quality 0/0); iterations 1-3 fixed 138 findings including drain invariant (CRITICAL, iter 2) and T1 gate dead-code bug (iter 4)
+- artifacts: green verify gate (fingerprint 31923076917fd16a); commits b08a79a, c96648f, 7a48e94, 8ecd83f
+- next: Step 6 · Code smells
