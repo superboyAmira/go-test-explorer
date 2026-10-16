@@ -60,11 +60,10 @@ type test2jsonEvent struct {
 // not as a returned error.
 //
 // Canceling ctx kills the whole `go test` process group as soon as the
-// context is done (the kill runs concurrently with the stream reader). As
-// long as the consumer keeps draining Events (the TUI re-arms its drain on
-// every eventMsg while running), the run then drains to a terminating
-// EventRunFinished whose ExitErr is non-nil; without a draining consumer the
-// terminator can be dropped on a full buffer, see Events.
+// context is done (the kill runs concurrently with the stream reader). The
+// run then terminates with an EventRunFinished whose ExitErr is non-nil; the
+// terminator is always delivered (waitAndFinish blocks until it is received),
+// so the TUI's drain is guaranteed to see it.
 func (r *Runner) Run(ctx context.Context, targets []Target) error {
 	if r == nil {
 		return fmt.Errorf("run: nil runner")

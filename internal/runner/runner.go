@@ -46,12 +46,11 @@ func New(workDir string) *Runner {
 
 // Events returns the channel that receives Events from the latest run. It is
 // buffered (256); a slow consumer may observe the reader goroutine blocking
-// once the buffer fills, and events (including the terminating
-// EventRunFinished) are dropped rather than block when the buffer is full.
-// The channel is shared between runs and never closed. The "exactly one
-// EventRunFinished" guarantee holds only while a consumer is actively
-// draining the channel (the TUI re-arms its drain on every eventMsg while
-// running).
+// once the buffer fills, and status events (test started/passed/failed/skipped,
+// output) are dropped rather than block when the buffer is full. The
+// terminating EventRunFinished is always delivered: waitAndFinish uses a
+// blocking send for it, so it waits for a reader rather than being dropped.
+// The channel is shared between runs and never closed.
 func (r *Runner) Events() <-chan Event {
 	return r.events
 }
@@ -96,14 +95,15 @@ func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests
 }
 
 // waitAndFinish marks the run finished, waits for the reader goroutine and
-// sends the terminating EventRunFinished (dropped if the consumer stopped).
+// sends the terminating EventRunFinished. The send is blocking: the TUI
+// always has a waitForActivity goroutine reading the channel while a run is
+// in progress, so the send cannot deadlock. A non-blocking send here would
+// drop the terminator on a full buffer, leaving the TUI stuck in
+// stateRunning forever (C1/C3).
 func (r *Runner) waitAndFinish(exitErr error) {
 	r.wg.Wait()
 	r.mu.Lock()
 	r.running = false
 	r.mu.Unlock()
-	select {
-	case r.events <- Event{Kind: EventRunFinished, ExitErr: exitErr}:
-	default:
-	}
+	r.events <- Event{Kind: EventRunFinished, ExitErr: exitErr}
 }

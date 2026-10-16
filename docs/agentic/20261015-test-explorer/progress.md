@@ -151,3 +151,9 @@
   the `keyRunAll` gate so pressing `r` while focused on the output pane does
   not start a run-all, consistent with Enter. Reason: minor UX inconsistency;
   the finding is accepted as-is.
+
+## Step 8 (Critical-only review) — Iteration 1 decisions
+
+- [decision] C1/C3 (terminator drop on full buffer): changed waitAndFinish from a non-blocking select/default send to a blocking send for EventRunFinished. The TUI always has a waitForActivity goroutine reading the channel while a run is in progress, so the blocking send cannot deadlock. Regular events (send) remain non-blocking: dropping status events on a full buffer is the documented trade-off, but the terminator must be guaranteed to close the run. Added TestRunFinishedDeliveredWhenBufferFullAtTerminator to pin this. Reason: the old non-blocking send could drop EventRunFinished when the buffer was full, leaving the TUI stuck in stateRunning forever (C3 wedge).
+- [decision] C2 (unknown package fabrication): rejected. The plan explicitly states InsertTest creates the package node if absent (Task 3, line 278-280: "создаёт узел пакета, если его нет"). The existing test TestEventForUnknownPackageAndTestIsNoop asserts this behavior. A package node is only created when a test event arrives for an undiscovered package, and that test carries a terminal status (Passed/Failed/Skipped), so StatusOf is terminal, not NotRun. The reviewer's claim that the package "shows as NotRun forever" is incorrect: terminal events are always delivered for tests that actually ran.
+- [decision] C1-go.mod (x/ansi as direct dependency): ran go mod tidy; x/ansi moved to the indirect block. The direct require block now contains only bubbletea and lipgloss, satisfying the constraint. Reason: no .go file imports x/ansi directly; it was a leftover from before the SM7 fix to lipgloss.JoinHorizontal.

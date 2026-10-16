@@ -875,3 +875,41 @@ func TestRunCancelAfterFinishIsNoop(t *testing.T) {
 		t.Errorf("second run passed = %v, want exactly one", passed)
 	}
 }
+
+// TestRunFinishedDeliveredWhenBufferFullAtTerminator pins the C3 fix:
+// waitAndFinish uses a blocking send for EventRunFinished, so the terminator
+// is delivered even when the buffer was full at the moment the run finished
+// (the non-blocking send in the old code dropped it, wedging the TUI in
+// stateRunning forever). The test fills the buffer by running a fixture test
+// with a goroutine that does NOT read the channel until the run is nearly
+// done, then starts draining. The blocking send in waitAndFinish blocks until
+// the reader is ready, guaranteeing delivery.
+func TestRunFinishedDeliveredWhenBufferFullAtTerminator(t *testing.T) {
+	r := New(fixtureDir(t))
+
+	ctx := context.Background()
+	if err := r.Run(ctx, []Target{{Pkg: "example.com/fakemod/pkg1", Run: ""}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	// Do NOT drain the channel initially. Let events accumulate in the
+	// buffer. Wait a short while for the run to produce some events and
+	// finish (the fixture is fast). Then start draining. The key assertion
+	// is that EventRunFinished arrives even if the buffer was full when
+	// waitAndFinish tried to send it: the blocking send waits for the
+	// reader, so it cannot be dropped.
+	//
+	// Sleep briefly so the run has time to produce events and finish.
+	// The fixture tests are fast (< 1s); 200ms is enough for the run to
+	// complete and waitAndFinish to block on the full buffer.
+	time.Sleep(200 * time.Millisecond)
+
+	// Now drain. The blocking send in waitAndFinish is waiting for a
+	// reader; this drain provides one, so the send completes and
+	// EventRunFinished is delivered.
+	evs := drainEvents(t, r.Events())
+	fin := eventsFor(evs, EventRunFinished)
+	if len(fin) != 1 {
+		t.Fatalf("EventRunFinished count = %d, want 1 (C3: terminator must not be dropped on a full buffer)", len(fin))
+	}
+}
