@@ -190,3 +190,29 @@
 - cost_notes: 1 pass; C1/C3 (terminator can drop on full buffer, wedging the TUI) fixed with a blocking waitAndFinish send; C1-go.mod (x/ansi direct dep) tidied to indirect; C2 rejected with plan reference (InsertTest creates the package node by contract, terminal status always delivered)
 - artifacts: green gate; commit fdcf1df
 - next: Step 9 · Docs & PR
+
+### Loop cost summary
+| Step | Name | Wall | Subagents | Tokens parent in/out | Tokens subagents in/out | Findings acc/total | Gate runs (red) |
+|------|------|------|-----------|----------------------|-------------------------|--------------------|-----------------|
+| 0 | Step 0 · Index | 49s | 0 | 0/1,681 | - | - | 1 (1) |
+| 1 | Step 1 · Brainstorm | 3m 7s | 0 | 0/6,793 | - | - | - |
+| 2 | Step 2 · Plan make | 0s | 0 | 0/88 | - | - | - |
+| 3 | Step 3 · Plan review | 10m 42s | 2 | 0/8,720 | 0/5,114 | 9/9 | - |
+| 4 | Step 4 · Plan exec | 2h 22m 52s | 1 | 0/7,551 | 0/71,012 | - | 1 (1) |
+| 4 | Step 4 · Task 1 retry 2 (user-approved) | 2m 44s | 1 | 0/1,605 | 0/7,576 | - | 1 (0) |
+| 4 | Step 4 · Task 2 (runner execution) | 36m 35s | 1 | 0/6,364 | 0/24,010 | - | 1 (0) |
+| 4 | Step 4 · Plan Exec (resumed, Task 3+) | 9h 28m 1s | 5 | 0/11,680 | 0/103,338 | - | 5 (0) |
+| 4.5 | Step 4.5 · Verify gate (resumed) | 26s | 0 | 0/875 | - | - | 1 (0) |
+| 5 | Step 5 · Agent Review | 3m 17s | 5 | 0/4,263 | 0/16,932 | - | - |
+| 5 | Step 5 · Fixer iteration 1 | 41m 16s | 6 | 0/9,779 | 0/71,856 | 59/62 | 1 (0) |
+| 5 | Step 5 · Fixer iteration 2 | 22m 24s | 6 | 0/9,020 | 0/53,089 | 43/43 | 1 (0) |
+| 5 | Step 5 · Fixer iteration 3 | 26m 42s | 6 | 0/8,387 | 0/57,746 | 36/37 | 1 (0) |
+| 5 | Step 5 · Fixer iteration 4 | 6m 51s | 1 | 0/3,190 | 0/13,139 | 12/12 | 1 (0) |
+| 6 | Step 6 · Code smells | 18m 0s | 2 | 0/3,538 | 0/59,383 | 12/14 | 2 (0) |
+| 7 | Step 7 · External review | 38m 41s | 3 | 0/7,890 | 0/43,700 | 4/4 | 2 (0) |
+| 8 | Step 8 · Critical review | 12m 44s | 3 | 0/8,676 | 0/11,379 | 3/4 | 3 (0) |
+| **Σ** | | **15h 39m 0s** | **42** | **0/100,100** | **0/538,274** | **178/185** | |
+
+- session_wall: 15h 39m 0s
+- tokens_total: 638,374 (parent + subagents)
+- tokens_source: transcript ledger (2 session transcript(s))
