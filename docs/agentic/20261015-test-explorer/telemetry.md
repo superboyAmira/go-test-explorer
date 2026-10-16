@@ -216,3 +216,19 @@
 - session_wall: 15h 39m 0s
 - tokens_total: 638,374 (parent + subagents)
 - tokens_source: transcript ledger (2 session transcript(s))
+
+### Stage report — Step 9 · Docs
+- status: done
+- model_parent: llm-medium
+- models_subagents: ['llm-medium']
+- agents_used: ['general-purpose x1 (3,879 tok)']
+- tools: Bash x6 / Agent x1
+- files_touched: 2 (README.md, needs-documenting.md)
+- tokens: parent in 0 / out 2,938 over 8 message(s); subagents in 0 / out 3,879 over 1 agent(s); total 6,817
+- context: n/a (no parent messages in window)
+- wall_time: 3m 45s
+- gate: pass (label 9; fingerprint noted in last.json; 1 run(s), 0 red); check green before commit
+- findings: n/a (docs pass, not a review)
+- cost_notes: docs-only (user chose "Только docs, без PR"); README records X1 build-failure surfacing (the only user-observable review change); other review changes verified internal, README left accurate; manifest unchanged (verified); plan already in completed/ from Task 7 no move needed. Subagent ran on llm-medium (inherited parent) rather than the cheap role — simple file-edit task, result correct.
+- artifacts: commit fae5167
+- next: Step 10 · Human Review (stop, hand off)
