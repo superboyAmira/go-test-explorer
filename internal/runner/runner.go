@@ -1,5 +1,5 @@
-// Package runner executes go test as a child process: discovery via
-// `go test -list '.*' ./...` and targeted runs via `go test -json -run ...`.
+// Package runner discovers tests via go test -list or tagged source files
+// and executes targeted runs via go test -json.
 // It turns the raw command output into structured data (package/test lists,
 // typed events) for the TUI layer.
 package runner
@@ -17,6 +17,7 @@ import (
 // for concurrent use of Run/Events/Running from multiple goroutines.
 type Runner struct {
 	workDir string
+	tags    string
 
 	mu      sync.Mutex
 	running bool
@@ -35,11 +36,18 @@ type Runner struct {
 // the process cwd changes later. The events channel is created here; Discover
 // and Run share it.
 func New(workDir string) *Runner {
+	return NewWithTags(workDir, "")
+}
+
+// NewWithTags uses the same comma-separated Go build tags for discovery
+// and execution. Empty tags preserve the default go test -list behavior.
+func NewWithTags(workDir, tags string) *Runner {
 	if abs, err := filepath.Abs(workDir); err == nil {
 		workDir = abs
 	}
 	return &Runner{
 		workDir: workDir,
+		tags:    tags,
 		events:  make(chan Event, eventBufferSize),
 	}
 }
@@ -76,7 +84,7 @@ func goBinary() error {
 	return nil
 }
 
-// Discover runs `go test -list '.*' ./...` in dir and returns the sorted list
+// Discover scans ./... in dir and returns the sorted list
 // of package import paths that have tests, plus a map from each package path
 // to its top-level test names, sorted, and the module path (from `go list -m`).
 // The module path is the prefix under which every package lives; the TUI
@@ -85,15 +93,14 @@ func goBinary() error {
 // Packages without test files are omitted from both the list and the map.
 // A module with no tests at all is not an error: it yields empty results.
 //
-// Discover is all-or-nothing: if `go test -list` exits nonzero (e.g. one
-// package's test files fail to build), the whole call returns an error and
-// no partial results are reported; the build errors reach the caller through
-// the error's stderr content.
+// By default Discover uses go test -list. With explicit tags it reads the
+// test files selected by go list without running init or TestMain. In that
+// mode compilation errors may surface only when a test is run.
 func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, module string, err error) {
 	if dir == "" {
 		dir = r.workDir
 	}
-	return discover(ctx, dir)
+	return discover(ctx, dir, r.tags)
 }
 
 // waitAndFinish marks the run finished, waits for the reader goroutine and

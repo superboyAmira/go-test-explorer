@@ -54,12 +54,22 @@ Run the tool from the root of any Go module (the directory containing
 ```sh
 go-test-explorer           # discover and explore the module in the current working directory
 go-test-explorer -dir ./mod # explore the module rooted at ./mod
+go-test-explorer -tags integration # include tests guarded by //go:build integration
+go-test-explorer -tags integration,reviewcases # enable both build tags
 go-test-explorer --version  # print the version and exit
 ```
 
-On launch the tool runs `go test -list '.*' ./...` (with `go list -m` for the
+By default the tool runs `go test -list '.*' ./...` (with `go list -m` for the
 module path) and fills the left pane with the package/test tree. Packages
 without test files are omitted. The first package is selected.
+
+With `-tags`, the explorer uses `go list` to select test files and reads their
+top-level declarations. Opening the tree skips package initialization and
+`TestMain`, so integration environments start only when you run tests.
+Compilation errors may then appear at run time. The same tags apply to
+individual tests, packages and the whole module. Untagged tests are included
+too. For suites that need one package at a time, use
+`GOFLAGS=-p=1 go-test-explorer -tags integration`.
 
 While the test list is initializing, an animated spinner shows in the left pane
 so a slow `go test -list` startup is never silent.
@@ -135,7 +145,7 @@ go test ./...    # unit and integration tests
 
 - `cmd/go-test-explorer/` - main entrypoint: flags, program startup
 - `internal/tui/` - bubbletea model/update/view
-- `internal/runner/` - test discovery (`go test -list`) and execution
+- `internal/runner/` - test discovery (`go test -list` or tagged source files) and execution
   (`go test -json`) service
 - `internal/tree/` - hierarchical test tree
 

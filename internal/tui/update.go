@@ -14,8 +14,7 @@ import (
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
 )
 
-// Init kicks off the initial discovery command: `go test -list '.*' ./...`
-// runs in a cmd (so the UI never blocks), and its result arrives as a
+// Init kicks off discovery in a cmd (so the UI never blocks). Its result arrives as a
 // discoveryMsg, alongside the module path it discovered. A 30-second deadline
 // bounds the call: a slow or stalled go toolchain surfaces a discovery error
 // instead of leaving an empty tree forever. A loading spinner ticks while

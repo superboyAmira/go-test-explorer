@@ -28,6 +28,7 @@ func main() {
 	}
 
 	dir := flag.String("dir", "", "root of the module under test (default: current working directory)")
+	tags := flag.String("tags", "", "comma-separated Go build tags for discovery and runs (e.g. integration)")
 	flag.Parse()
 
 	wd := *dir
@@ -43,7 +44,7 @@ func main() {
 	// The runner executes both discovery and test runs in wd. Discovery runs
 	// inside the TUI's Init command (not here), so a discovery failure is
 	// surfaced in the status bar rather than aborting the program.
-	r := runner.New(wd)
+	r := runner.NewWithTags(wd, *tags)
 	p := tea.NewProgram(tui.New(r), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "go-test-explorer: %v\n", err)

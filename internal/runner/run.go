@@ -144,6 +144,9 @@ func buildArgs(targets []Target) (pkgs []string, runRe string, err error) {
 // one EventRunFinished through waitAndFinish.
 func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 	args := []string{"test", "-json"}
+	if r.tags != "" {
+		args = append(args, "-tags="+r.tags)
+	}
 	if runRe != "" {
 		args = append(args, "-run", runRe)
 	}
