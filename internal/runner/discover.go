@@ -66,7 +66,7 @@ func discover(ctx context.Context, dir, tags string) (pkgs []string, tests map[s
 	} else {
 		pkgs, tests, err = listTests(ctx, absDir)
 	}
-	if err != nil {
+	if err != nil && len(pkgs) == 0 {
 		return nil, nil, module, err
 	}
 	sort.Strings(pkgs)
@@ -76,11 +76,12 @@ func discover(ctx context.Context, dir, tags string) (pkgs []string, tests map[s
 	if len(pkgs) == 0 {
 		return []string{}, map[string][]string{}, module, nil
 	}
-	return pkgs, tests, module, nil
+	return pkgs, tests, module, err
 }
 
 func listTests(ctx context.Context, absDir string) ([]string, map[string][]string, error) {
-	cmd := exec.CommandContext(ctx, "go", "test", "-list", listPattern, "./...")
+	// Even listing tests can invoke TestMain in each package.
+	cmd := exec.CommandContext(ctx, "go", "test", "-p=1", "-list", listPattern, "./...")
 	cmd.Dir = absDir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -107,7 +108,9 @@ func listTests(ctx context.Context, absDir string) ([]string, map[string][]strin
 		if ctx.Err() != nil {
 			return nil, nil, fmt.Errorf("discover: go test canceled: %w", ctx.Err())
 		}
-		return nil, nil, fmt.Errorf("discover: go test exited nonzero: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
+		// A failing package makes the whole command exit nonzero. The
+		// parser already restricted the results to completed ok summaries.
+		return pkgs, tests, fmt.Errorf("discover: go test -list: %w; stderr:\n%s", err, strings.TrimSpace(stderr.String()))
 	}
 
 	return pkgs, tests, nil

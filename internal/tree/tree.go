@@ -1,15 +1,18 @@
-// Package tree provides the hierarchical package/test/subtest model that backs
+// Package tree provides the hierarchical folder/package/test/subtest model that backs
 // the TUI tree pane. It is a pure, in-memory data structure with no
 // dependencies on the TUI or runner packages, so it can be tested in isolation.
 //
 // Semantics that callers rely on:
 //   - A test's Status lives on the node itself and is set only by SetStatus when
 //     the node's ID matches exactly; there is no propagation to descendants.
-//   - Package nodes never store a status. A package's effective status is
+//   - Folder and package nodes never store a status. Their effective status is
 //     computed on demand by StatusOf.
 package tree
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Status is the execution status of a test or subtest node. Package nodes do
 // not carry a status; see Tree.StatusOf.
@@ -58,6 +61,8 @@ const (
 	// KindSubtest is a subtest node (directly or transitively under a test),
 	// created dynamically by InsertSubtest.
 	KindSubtest
+	// KindFolder groups packages in the same module directory.
+	KindFolder
 )
 
 // Node is a single node of the test tree.
@@ -89,12 +94,11 @@ type Node struct {
 
 // Tree is the root of the test tree plus the current cursor position.
 //
-// Root is a synthetic package node of KindPackage ("root") whose children are
-// the package nodes. It is never shown by VisibleNodes (children are walked
-// directly).
+// Root is a hidden folder whose children are the top-level folders and packages.
 type Tree struct {
 	Root   *Node
 	Cursor *Node
+	module string
 
 	// byID indexes every node by its ID for O(1) Find lookups. It is
 	// repopulated by SetPackages and kept in sync by InsertSubtest and
@@ -102,9 +106,9 @@ type Tree struct {
 	byID map[string]*Node
 }
 
-// New returns an empty tree with a synthetic visible root.
+// New returns an empty tree with a hidden root.
 func New() *Tree {
-	return &Tree{Root: &Node{Kind: KindPackage, Name: "root", Expanded: true}}
+	return &Tree{Root: &Node{Kind: KindFolder, Name: "root", Expanded: true}}
 }
 
 // separator joins ID segments. It is not a valid package path character.
@@ -113,58 +117,96 @@ const separator = "::"
 // testID returns the node ID for a test/subtest node of the given package.
 func testID(pkg, fullName string) string { return pkg + separator + fullName }
 
-// SetPackages builds the tree from discovery results: one package node per
-// entry of pkgs (in the given order), each with child test nodes for the names
-// in tests[pkg]. The tree is reset, so any prior content is discarded.
+// SetPackages keeps package paths intact when no module is known.
 func (t *Tree) SetPackages(pkgs []string, tests map[string][]string) {
-	t.Root = &Node{Kind: KindPackage, Name: "root", Expanded: true}
-	t.Cursor = nil
-	t.byID = map[string]*Node{}
+	t.SetModulePackages("", pkgs, tests)
+}
+
+// SetModulePackages groups packages by module-relative directory. Full import
+// paths remain the package IDs used by the runner, even for a folder's own tests.
+func (t *Tree) SetModulePackages(module string, pkgs []string, tests map[string][]string) {
+	*t = *New()
+	t.module = module
 	for _, pkg := range pkgs {
-		pkgNode := &Node{
-			ID:      pkg,
-			Kind:    KindPackage,
-			Name:    pkg,
-			PkgPath: pkg,
-			Parent:  t.Root,
-		}
-		t.byID[pkgNode.ID] = pkgNode
+		t.ensurePackageNode(pkg)
 		for _, name := range tests[pkg] {
-			tn := &Node{
-				ID:       testID(pkg, name),
-				Kind:     KindTest,
-				Name:     name,
-				FullName: name,
-				PkgPath:  pkg,
-				Parent:   pkgNode,
-			}
-			t.byID[tn.ID] = tn
-			pkgNode.Children = append(pkgNode.Children, tn)
+			t.InsertTest(pkg, name)
 		}
-		t.Root.Children = append(t.Root.Children, pkgNode)
 	}
 }
 
-// ensurePackageNode returns the package node for pkg, creating it (collapsed,
-// with no tests) when it is not in the tree yet.
-func (t *Tree) ensurePackageNode(pkg string) *Node {
-	pkgNode := t.Find(pkg)
-	if pkgNode != nil {
-		return pkgNode
+// folderFor creates the ancestors of pkg. A trailing slash distinguishes
+// each folder ID from the package in that directory.
+func (t *Tree) folderFor(pkg string) (*Node, string) {
+	parent := t.Root
+	rel, ok := strings.CutPrefix(pkg, t.module+"/")
+	if !ok || t.module == "" {
+		return parent, pkg
 	}
-	pkgNode = &Node{
-		ID:      pkg,
-		Kind:    KindPackage,
-		Name:    pkg,
-		PkgPath: pkg,
-		Parent:  t.Root,
+	prefix := t.module
+	for {
+		part, rest, more := strings.Cut(rel, "/")
+		if !more {
+			return parent, part
+		}
+		prefix += "/" + part
+		folder := t.Find(prefix + "/")
+		if folder == nil {
+			folder = &Node{ID: prefix + "/", Kind: KindFolder, Name: part, Parent: parent}
+			t.byID[folder.ID] = folder
+			if local := t.Find(prefix); local != nil {
+				// The package was discovered before its first subdirectory.
+				// Keep its position, test results, cursor and expansion state.
+				parent.Children[slices.Index(parent.Children, local)] = folder
+				folder.Expanded = local.Expanded || t.Cursor == local
+				local.Parent, local.Name = folder, "."
+				folder.Children = []*Node{local}
+			} else {
+				parent.Children = append(parent.Children, folder)
+			}
+		}
+		parent, rel = folder, rest
+	}
+}
+
+func (t *Tree) ensurePackageNode(pkg string) *Node {
+	if n := t.Find(pkg); n != nil {
+		return n
 	}
 	if t.byID == nil {
 		t.byID = map[string]*Node{}
 	}
-	t.byID[pkgNode.ID] = pkgNode
-	t.Root.Children = append(t.Root.Children, pkgNode)
-	return pkgNode
+	parent, name := t.folderFor(pkg)
+	if folder := t.Find(pkg + "/"); folder != nil {
+		parent, name = folder, "."
+	}
+	n := &Node{ID: pkg, Kind: KindPackage, Name: name, PkgPath: pkg, Parent: parent}
+	t.byID[pkg] = n
+	if name == "." {
+		parent.Children = slices.Insert(parent.Children, 0, n)
+	} else {
+		parent.Children = append(parent.Children, n)
+	}
+	return n
+}
+
+// ForEachPackage visits each package under a folder, including collapsed ones.
+func (n *Node) ForEachPackage(fn func(*Node)) {
+	switch n.Kind {
+	case KindPackage:
+		fn(n)
+	case KindFolder:
+		for _, child := range n.Children {
+			child.ForEachPackage(fn)
+		}
+	}
+}
+
+// PackageCount includes the folder's own package and every nested package.
+func (n *Node) PackageCount() int {
+	count := 0
+	n.ForEachPackage(func(*Node) { count++ })
+	return count
 }
 
 // chainNode walks (or creates) the test/subtest node for the full test-name
@@ -244,17 +286,29 @@ func (t *Tree) InsertSubtest(pkg, parentFullName, name string) *Node {
 	return t.chainNode(pkg, name)
 }
 
-// InsertTest adds a top-level test node under the package pkg (creating the
-// package node if absent) and returns the created (or already existing) node.
-// This is the counterpart of InsertSubtest for top-level test names that
-// discovery missed (e.g. a test added after discovery ran; the TUI inserts one
-// on the fly when its run event arrives). The node is created with KindTest;
-// idempotent (re-inserting an existing name returns the existing node).
-func (t *Tree) InsertTest(pkg, name string) *Node {
-	if pkg == "" || name == "" {
+// InsertTest registers a name reported by go test. Parents run before their
+// children, so the longest known prefix is the parent. Any remaining slashes
+// belong to the label passed to t.Run (e.g. "43/44"), not extra test nodes.
+func (t *Tree) InsertTest(pkg, full string) *Node {
+	if pkg == "" || full == "" {
 		return nil
 	}
-	return t.chainNode(pkg, name)
+	id := testID(pkg, full)
+	if n := t.Find(id); n != nil {
+		return n
+	}
+	parent := t.ensurePackageNode(pkg)
+	kind, label := KindTest, full
+	for i := strings.LastIndexByte(full, '/'); i > 0; i = strings.LastIndexByte(full[:i], '/') {
+		if n := t.Find(testID(pkg, full[:i])); n != nil {
+			parent, kind, label = n, KindSubtest, full[i+1:]
+			break
+		}
+	}
+	node := &Node{ID: id, Kind: kind, Name: label, FullName: full, PkgPath: pkg, Parent: parent}
+	t.byID[id] = node
+	parent.Children = append(parent.Children, node)
+	return node
 }
 
 // SetStatus sets status on exactly the node whose ID matches id. If no such
@@ -345,8 +399,7 @@ func (t *Tree) ToggleExpand(n *Node) {
 }
 
 // ResetToNotRun returns exactly the nodes currently in StatusRunning to
-// StatusNotRun. It is used on a canceled run to revert in-flight tests so they
-// no longer look running. Nodes in any other status are left untouched.
+// StatusNotRun when a run ends. Terminal results are left untouched.
 func (t *Tree) ResetToNotRun() {
 	if t.Root == nil {
 		return
@@ -397,7 +450,7 @@ func (t *Tree) CountByStatus() map[Status]int {
 	return counts
 }
 
-// StatusOf computes the effective status of a package node from its descendant
+// StatusOf computes the effective status of a folder or package from its descendant
 // test/subtest nodes. Package status is never stored; it is derived on demand:
 //
 //   - Failed if at least one descendant test/subtest is Failed;
@@ -407,10 +460,9 @@ func (t *Tree) CountByStatus() map[Status]int {
 //   - else NotRun (no test descendants, or a mix of terminal and NotRun).
 //
 // The check recurses through intermediate subtest nodes, so a node deeper in
-// the tree influences its package. Calling StatusOf on a non-package node (or
-// nil) returns StatusNotRun.
+// the tree influences its package. Other node kinds and nil return StatusNotRun.
 func (t *Tree) StatusOf(n *Node) Status {
-	if n == nil || n.Kind != KindPackage {
+	if n == nil || (n.Kind != KindPackage && n.Kind != KindFolder) {
 		return StatusNotRun
 	}
 	hasTest := false

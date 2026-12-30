@@ -2,6 +2,9 @@ package tui
 
 import (
 	"strings"
+	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // outputBuffer is the unbounded scrollback of the active/last test run with a
@@ -17,13 +20,21 @@ type outputBuffer struct {
 
 	// follow is true when the window is pinned to the bottom (auto-scroll).
 	follow bool
-	// scroll is the number of lines the window is scrolled up from the bottom
+	// scroll is the number of rows the window is scrolled up from the bottom
 	// while not following. 0 is the bottom (and the only valid value when
-	// follow is true).
+	// follow is true). Rows here are terminal rows (after wrapping), never raw
+	// log lines: the window math in View counts rows so a wide log line that
+	// wraps onto several screen rows takes up those rows instead of overflowing
+	// the pane or misaligning on scroll.
 	scroll int
 	// height is the last window height the buffer was rendered at; it feeds
 	// pageSize (PageUp/PageDown) and the window math in View.
 	height int
+
+	// Only the first wrapCount lines have been wrapped at wrapW.
+	wrapW     int
+	wrapCount int
+	wrapRows  []string
 }
 
 // newOutputBuffer returns an empty buffer starting in follow mode.
@@ -31,18 +42,25 @@ func newOutputBuffer() *outputBuffer {
 	return &outputBuffer{follow: true}
 }
 
-// Append adds one line to the buffer. While following, the window stays pinned
-// to the bottom; otherwise the scrollback is preserved.
+// Append normalizes test output before measuring it. Lip Gloss expands tabs
+// during rendering, which would otherwise overflow an already wrapped pane.
+// Keep terminal controls from moving the cursor or clearing other rows.
 func (b *outputBuffer) Append(line string) {
+	line = strings.ReplaceAll(ansi.Strip(line), "\t", "    ")
+	line = strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, line)
 	b.lines = append(b.lines, line)
-	if b.follow {
-		b.scroll = 0
-	}
 }
 
-// Reset clears the buffer for a new run and returns to follow mode.
+// Reset invalidates the wrapped rows even if the next run has the same size.
 func (b *outputBuffer) Reset() {
 	b.lines = b.lines[:0]
+	b.wrapRows = nil
+	b.wrapCount = 0
 	b.follow = true
 	b.scroll = 0
 }
@@ -97,9 +115,26 @@ func (b *outputBuffer) pageSize() int {
 	return 1
 }
 
-// View renders the visible window of the buffer, one padded line per row of
-// the given size. Lines are left-aligned and padded to width; when there are
-// fewer lines than height, the remaining rows are blank. width/height of 0 or
+// Reflow the history on resize. During a run, wrap only newly appended
+// lines and reuse the same terminal rows while scrolling either pane.
+func (b *outputBuffer) wrappedRows(width int) []string {
+	if b.wrapW != width {
+		b.wrapW = width
+		b.wrapCount = 0
+		b.wrapRows = nil
+	}
+	for _, line := range b.lines[b.wrapCount:] {
+		b.wrapRows = append(b.wrapRows, logRows(line, width)...)
+	}
+	b.wrapCount = len(b.lines)
+	return b.wrapRows
+}
+
+// View renders the visible window of the buffer, one padded row per screen row
+// of the given size. Raw log lines are wrapped to width first (wrappedRows), so
+// the window is a slice of the wrapped rows and a wide line fills several rows
+// rather than truncating. Lines are left-aligned and padded; when there are
+// fewer rows than height, the remaining rows are blank. width/height of 0 or
 // less yield an empty rendering.
 //
 // The window width and height are recorded so Append can keep a following
@@ -110,7 +145,8 @@ func (b *outputBuffer) View(width, height int) string {
 		return ""
 	}
 
-	maxScroll := len(b.lines) - height
+	rows := b.wrappedRows(width)
+	maxScroll := len(rows) - height
 	if maxScroll < 0 {
 		maxScroll = 0
 	}
@@ -124,30 +160,21 @@ func (b *outputBuffer) View(width, height int) string {
 		}
 	}
 
-	first := len(b.lines) - height - b.scroll
+	first := len(rows) - height - b.scroll
 	if first < 0 {
 		first = 0
 	}
-	last := first + height
-	if last > len(b.lines) {
-		last = len(b.lines)
-	}
 
 	var sb strings.Builder
-	pad := strings.Repeat(" ", width)
 	for row := 0; row < height; row++ {
 		if row > 0 {
 			sb.WriteByte('\n')
 		}
-		if first+row >= len(b.lines) {
-			sb.WriteString(pad)
+		if first+row >= len(rows) {
+			sb.WriteString(strings.Repeat(" ", width))
 			continue
 		}
-		line := truncateRune(b.lines[first+row], width)
-		if len(line) < width {
-			line += pad[:width-len(line)]
-		}
-		sb.WriteString(line)
+		sb.WriteString(fitLine(rows[first+row], width))
 	}
 	return sb.String()
 }

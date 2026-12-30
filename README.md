@@ -1,7 +1,7 @@
 <h1 align="center">Go Test Explorer</h1>
 
 <p align="center">
-  Browse Go tests in your terminal, watch live output, and rerun a single failing subtest.
+  Run a folder of Go tests, follow the logs, and rerun a failing subtest from your terminal.
 </p>
 
 <p align="center">
@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#choose-what-to-run">Choose what to run</a> ·
   <a href="#try-the-demo">Try the demo</a> ·
   <a href="#integration-tests">Integration tests</a> ·
   <a href="#controls">Controls</a> ·
@@ -20,9 +21,9 @@
 
 ![Illustration of the demo run showing nested subtests, a selected failure and its output](docs/assets/explorer.svg)
 
-Select a package, test, or nested subtest in the tree and press **Enter**.
-The right pane streams output from `go test` while the tree tracks each result.
-Press **r** to run the whole module or **Esc** to stop a run.
+Press **Space** to expand the tree and **Enter** to run your selection.
+Watch results update beside the live output, or press **Tab** to scroll through
+the logs. Every run uses `-count=1` so Go executes the tests again.
 
 ## Install
 
@@ -41,54 +42,90 @@ the command, run `export PATH="$HOME/.local/bin:$PATH"`.
 Without Make, run `go install ./cmd/go-test-explorer` from the checkout.
 Go installs the command in `GOBIN`, which defaults to `$(go env GOPATH)/bin`.
 
+## Choose what to run
+
+Open the explorer from your Go module or point it at a project directory.
+
+```sh
+go-test-explorer
+go-test-explorer -dir ./my-service
+```
+
+The tree groups packages by directory. In this example, `integration/`
+contains three packages, including the one in the directory itself.
+
+```text
+v   integration/  (3 packages)
+  >   . (this package)
+  v   orders
+    >   TestCheckout
+  >   payments
+```
+
+| Select and press Enter | What runs |
+| --- | --- |
+| `integration/` | All three packages, even when the folder is collapsed |
+| `. (this package)` | Only the tests directly in `integration` |
+| `orders` | Only the `integration/orders` package |
+| `TestCheckout` | That test and its subtests |
+| A nested subtest | The selected branch through its parent tests |
+
+Press **r** in the test tree to run everything under the starting directory
+(`./...`). Press **Esc** to cancel.
+
 ## Try the demo
 
-From the cloned repository, open the [example module](internal/runner/testdata/fakemod).
+The [example module](internal/runner/testdata/fakemod) includes an intentional
+failure and a nested subtest. Open it from the cloned repository.
 
 ```sh
 go-test-explorer -dir ./internal/runner/testdata/fakemod
 ```
 
-1. Press **r**. After about two seconds, expect **7 passed, 1 failed, 1 skipped**.
-   The failure is intentional.
-2. Select `pkg2`, press **Space**, then select `TestFails` and press **Enter**.
-   The output shows `pkg2_test.go:10: boom` without waiting for `TestSleeps`.
+1. Press **r**. Expect **7 passed, 1 failed, 1 skipped**.
+2. Expand `pkg2` with **Space**. Select `TestFails` and press **Enter** to see
+   `pkg2_test.go:10: boom` without waiting for `TestSleeps`.
 3. Expand `pkg1` and `TestWithSubtests`. Follow `second → a → b` and press
-   **Enter** to rerun that branch. The explorer builds the `-run` pattern for you.
-
-To explore your own code, run `go-test-explorer` in a directory containing
-`go.mod`, or point `-dir` at the module root.
+   **Enter** to rerun that branch.
 
 ## Integration tests
 
-If a file starts with `//go:build integration`, enable that tag when opening
-the module. Use commas to enable multiple tags.
+For suites guarded by `//go:build integration`, pass the build tag at startup.
+Combine tags with commas.
 
 ```sh
 go-test-explorer -tags integration
 go-test-explorer -dir ./my-service -tags integration,reviewcases
 ```
 
-With `-tags`, the explorer reads the test files selected by `go list`. Opening
-the tree skips package initialization and `TestMain`. This lets you browse
-suites that start databases or containers before running a test.
+**Browse without starting containers.** With `-tags`, the explorer reads
+source files selected by `go list`. Opening the tree skips package initialization
+and `TestMain`. Untagged tests stay visible, and each run uses the selected tags.
 
-The same tags apply to every run. Untagged tests stay visible, and **r**
-runs the entire module with the selected tags. To run one package at a time
-when multiple suites share resources, use the following command.
+**Wait for setup.** The **PREPARING** spinner shows elapsed time while Go
+builds the test binary and runs setup, including any containers started by
+`TestMain`. The first test switches the status to **RUNNING**. You can press
+**Esc** during setup.
 
-```sh
-GOFLAGS=-p=1 go-test-explorer -tags integration
-```
+**Run packages one at a time.** Folder and module runs use `go test -p=1`.
+Each package still runs its own `TestMain` and manages its own containers.
+Choose a single package to avoid starting the other packages’ environments.
+Tests inside a package can still use `t.Parallel()`.
 
 ## Controls
+
+The **▸** marker and teal header identify the focused pane. Press **Tab** to
+switch between **TESTS** and **LOGS**. Log colors stay visible in both modes.
+Green marks passes, red marks failures and errors, and yellow marks skips and
+warnings. Long lines wrap to the pane width. Scroll up to pause automatic
+scrolling, then return to the bottom to follow new output.
 
 | Key | Action |
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move through the tree or scroll the focused output |
 | `←` `→` or `Space` | Expand or collapse the selected node |
-| `Enter` | Run the selected package, test, or subtest |
-| `r` | Run the whole module |
+| `Enter` | Run the selected folder, package, test, or subtest |
+| `r` | Run all packages under the starting directory |
 | `Tab` | Switch focus between tree and output |
 | `PgUp` `PgDn` | Scroll the output by a page |
 | Mouse wheel | Scroll the focused pane |
@@ -97,7 +134,8 @@ GOFLAGS=-p=1 go-test-explorer -tags integration
 
 The tree shows `P` for passed, `F` for failed, `S` for skipped, and `R` for
 running. A blank status means the test has yet to run. The counters include
-both tests and subtests. Each new run replaces the previous output.
+both tests and subtests across the tree. Rerunning one branch keeps the other
+branches’ results and replaces the log pane with the latest run.
 
 ## Troubleshooting
 
@@ -107,13 +145,15 @@ both tests and subtests. Each new run replaces the previous output.
 By default the explorer runs the following command in the target module.
 
 ```sh
-go test -list '.*' ./...
+go test -p=1 -list '.*' ./...
 ```
 
-Run it in your shell to see the full diagnostics. A build failure in one
-package can stop discovery for the whole module. This command also executes
-`TestMain`. For [tagged suites](#integration-tests), discovery reads source files
-and compilation errors may first appear when you run a test.
+If a package fails to build, the tree still shows packages that Go listed
+successfully. Press **Tab** to scroll the diagnostics in the output pane
+before starting a run. Running the command above in your shell also shows the
+full diagnostics. This command executes `TestMain`. For
+[tagged suites](#integration-tests), discovery reads source files and
+compilation errors may first appear when you run a test.
 
 </details>
 
@@ -126,6 +166,21 @@ The explorer has no watch mode or coverage display.
 
 </details>
 
+<details>
+<summary><strong>A test timed out</strong></summary>
+
+Go applies a timeout to each package’s test binary, with a default of 10
+minutes. If a suite needs more time, set the limit when opening the explorer.
+
+```sh
+GOFLAGS=-timeout=20m go-test-explorer -tags integration
+```
+
+The status bar shows the timeout and, when Go reports it, the test name.
+Press **Tab** to inspect the failure in the logs.
+
+</details>
+
 ## Development
 
 ```sh
@@ -133,13 +188,13 @@ make build       # Build ./go-test-explorer
 make gofmt       # Check formatting
 go build ./...
 go vet ./...
-go test ./...
+make test        # Run all tests with -count=1
 ```
 
 The [CLI](cmd/go-test-explorer) starts a [Bubble Tea](https://github.com/charmbracelet/bubbletea)
 [interface](internal/tui) styled with [Lip Gloss](https://github.com/charmbracelet/lipgloss).
 The [runner](internal/runner) decodes `go test -json` events, and the
-[tree](internal/tree) tracks packages, subtests, and their statuses.
+[tree](internal/tree) tracks folders, packages, tests, and subtests.
 
 ## License
 

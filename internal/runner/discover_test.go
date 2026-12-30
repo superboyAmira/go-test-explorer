@@ -83,6 +83,30 @@ func TestDiscoverFixtureModule(t *testing.T) {
 	}
 }
 
+func TestPartialList(t *testing.T) {
+	dir := t.TempDir()
+	const module = "example.com/mixed"
+	writeFile(t, filepath.Join(dir, "go.mod"), "module "+module+"\n\ngo 1.21\n")
+	writeFile(t, filepath.Join(dir, "bad", "broken_test.go"), "package bad\nvar x = missingSymbol\n")
+	writeFile(t, filepath.Join(dir, "good", "good_test.go"), `package good
+import "testing"
+func TestZ(t *testing.T) {}
+func TestA(t *testing.T) {}
+`)
+
+	pkgs, tests, gotModule, err := New(dir).Discover(context.Background(), "")
+	if err == nil || !strings.Contains(err.Error(), "missingSymbol") {
+		t.Fatalf("want compiler diagnostic, got %v", err)
+	}
+	const good = module + "/good"
+	if gotModule != module || len(pkgs) != 1 || pkgs[0] != good {
+		t.Fatalf("module = %q, packages = %v, want only %s", gotModule, pkgs, good)
+	}
+	if len(tests) != 1 || strings.Join(tests[good], ",") != "TestA,TestZ" {
+		t.Fatalf("want sorted tests from the working package, got %v", tests)
+	}
+}
+
 func TestDiscoverEmptyModule(t *testing.T) {
 	// A module with no tests at all is not an error: empty results.
 	empty := t.TempDir()

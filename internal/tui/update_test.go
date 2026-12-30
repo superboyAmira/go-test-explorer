@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/runner"
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
@@ -256,14 +257,13 @@ func TestEventRunFinishedResetsRunningOnlyWhenCanceled(t *testing.T) {
 	m.tree.SetStatus("pkg1::TestA", tree.StatusRunning)
 	m.state = stateRunning
 
-	// A normally finished run (not user-canceled) leaves a mid-flight node
-	// Running: only a canceled run reverts in-flight nodes to NotRun.
-	m.applyEvent(runner.Event{Kind: runner.EventRunFinished})
-	if m.state != stateIdle {
-		t.Fatalf("state after RunFinished = %v, want idle", m.state)
+	// A process can exit without reporting a result for every selected test.
+	m.applyEvent(runner.Event{Kind: runner.EventRunFinished, ExitErr: errors.New("exit status 1")})
+	if m.state != stateIdle || m.err == nil || !strings.Contains(m.err.Error(), "exit status 1") {
+		t.Fatalf("missing exit status: state %v, error %v", m.state, m.err)
 	}
-	if got := m.tree.Find("pkg1::TestA").Status; got != tree.StatusRunning {
-		t.Fatalf("running test after a non-canceled finish = %v, want still Running", got)
+	if got := m.tree.Find(nodeID("pkg1", "TestA")).Status; got != tree.StatusNotRun {
+		t.Fatalf("unfinished test after exit = %v, want NotRun", got)
 	}
 
 	// A user-canceled finish reverts Running nodes to NotRun.
@@ -443,8 +443,8 @@ func TestViewRendersTreeAndStatusBar(t *testing.T) {
 		t.Fatalf("view has %d rows, want %d", len(rows), m.height)
 	}
 	// The first visible row (left pane, cursor on pkg1) shows pkg1.
-	if !strings.Contains(rows[0], "pkg1") {
-		t.Fatalf("first row = %q, want to contain pkg1", rows[0])
+	if !strings.Contains(rows[1], "pkg1") {
+		t.Fatalf("first package row = %q, want to contain pkg1", rows[1])
 	}
 }
 
@@ -471,6 +471,41 @@ func TestRunAllAppendsEventsToBuffer(t *testing.T) {
 	}
 	if len(m.out.lines) != 1 || m.out.lines[0] != "=== RUN   TestA" {
 		t.Fatalf("output buffer = %q, want the event line", m.out.lines)
+	}
+}
+
+func TestPartialTree(t *testing.T) {
+	m := New(runner.New(""))
+	m.Update(discoveryMsg{
+		module: "mod",
+		pkgs:   []string{"mod/good"},
+		tests:  map[string][]string{"mod/good": {"TestA"}},
+		err:    errors.New("# mod/bad\nbad.go:4: undefined: missingSymbol"),
+	})
+	if m.discovering || m.tree.Cursor == nil || m.tree.Cursor.PkgPath != "mod/good" {
+		t.Fatalf("expected discovery to finish on the working package, got %v", m.tree.Cursor)
+	}
+	if bar := m.statusBar(100); !strings.Contains(bar, "partial") || strings.Contains(bar, "\n") {
+		t.Fatalf("expected a single-line warning, got %q", bar)
+	}
+	if out := m.out.View(60, 5); !strings.Contains(out, "bad.go:4: undefined: missingSymbol") {
+		t.Fatalf("missing discovery diagnostics: %q", out)
+	}
+	m.Update(key(tea.KeySpace))
+	m.Update(key(tea.KeyDown))
+	if m.tree.Cursor.Name != "TestA" {
+		t.Fatalf("expected TestA to be selectable, got %v", m.tree.Cursor)
+	}
+}
+
+func TestDiscoveryFailure(t *testing.T) {
+	m := New(runner.New(""))
+	m.Update(discoveryMsg{err: errors.New("go test failed\nbroken.go:3: missing import")})
+	if m.discovering || m.tree.Cursor != nil || !strings.Contains(m.statusBar(100), "discovery failed") {
+		t.Fatal("expected failed discovery without a selection")
+	}
+	if !strings.Contains(m.out.View(60, 4), "broken.go:3: missing import") {
+		t.Fatal("missing discovery diagnostic")
 	}
 }
 
@@ -620,8 +655,7 @@ func TestEventTestFailedSetsFailedStatus(t *testing.T) {
 }
 
 // TestCtrlCWhileRunningSetsUserCanceled pins that a ctrl+c during a run sets
-// userCanceled (not just that it cancels), which is what gates the Running
-// -> NotRun revert on the terminating EventRunFinished.
+// userCanceled so a requested stop is distinct from a failed process.
 func TestCtrlCWhileRunningSetsUserCanceled(t *testing.T) {
 	m := seededModel(t, []string{"pkg1"}, map[string][]string{"pkg1": {"TestA"}})
 	m.state = stateRunning
@@ -665,7 +699,7 @@ func TestRunErrMsgAfterAcceptedRunDoesNotWipeStatuses(t *testing.T) {
 	}
 }
 
-// TestMarkRunningWalksMidRunInsertions pins walkRunning's descendant walk for
+// TestMarkRunningWalksMidRunInsertions pins markRunning's descendant walk for
 // nodes created mid-run: a subtest inserted via InsertSubtest *before*
 // markRunning (the mid-run case where the subtest node exists but the package
 // was just marked Running) must start out Running rather than NotRun, so the
@@ -691,7 +725,7 @@ func TestMarkRunningWalksMidRunInsertions(t *testing.T) {
 	m.markRunning(pkg)
 
 	if got := sub.Status; got != tree.StatusRunning {
-		t.Fatalf("mid-run subtest status after markRunning = %v, want Running (walkRunning must cover subtests inserted before the mark)", got)
+		t.Fatalf("mid-run subtest status after markRunning = %v, want Running (markRunning must cover subtests inserted before the mark)", got)
 	}
 
 	// A test inserted via InsertTest *before* markRunning on a package that
@@ -704,30 +738,27 @@ func TestMarkRunningWalksMidRunInsertions(t *testing.T) {
 	testNode.Status = tree.StatusNotRun
 	m.markRunning(pkg)
 	if got := testNode.Status; got != tree.StatusRunning {
-		t.Fatalf("mid-run InsertTest node status after markRunning = %v, want Running (walkRunning must cover tests inserted before the mark)", got)
+		t.Fatalf("mid-run InsertTest node status after markRunning = %v, want Running (markRunning must cover tests inserted before the mark)", got)
 	}
 }
 
 // TestViewTruncatesTreeRowsToPaneWidth verifies the tree pane never emits a
-// broken (mid-rune) row: a 30-rune package name at a leftW of 10 must truncate
+// broken (mid-rune) row: a long package name at a leftW of 9 must truncate
 // to a valid UTF-8 prefix no wider than the pane.
 func TestViewTruncatesTreeRowsToPaneWidth(t *testing.T) {
-	long := strings.Repeat("x", 30)
+	long := strings.Repeat("界", 30)
 	m := seededModel(t, []string{long}, map[string][]string{long: {"TestA"}})
-	m.width = 20 // leftW = 10
+	m.width = 20 // 9 cells per pane and 2 for the separator
 	m.height = 4
 	rendered := m.View()
 	rows := strings.Split(rendered, "\n")
 	if len(rows) != m.height {
 		t.Fatalf("view has %d rows, want %d", len(rows), m.height)
 	}
-	for i, row := range rows {
-		left := row[:10] // the left pane is the first leftW bytes
-		if !utf8.ValidString(left) {
-			t.Fatalf("row %d left pane is not valid UTF-8: %q", i, left)
-		}
-		if len(left) > 10 {
-			t.Fatalf("row %d left pane = %d bytes, want <= 10", i, len(left))
+	for i, row := range rows[:m.height-1] {
+		left, _, found := strings.Cut(ansi.Strip(row), "│")
+		if !found || !utf8.ValidString(left) || ansi.StringWidth(left) != 9 {
+			t.Fatalf("row %d has an invalid left pane: %q", i, row)
 		}
 	}
 }
@@ -799,9 +830,9 @@ func TestArrowsScrollCursorIntoView(t *testing.T) {
 		m.tree.ToggleExpand(p)
 	}
 	m.focus = paneTree
-	m.width, m.height = 60, 6 // contentHeight = 5 -> window shows 5 rows
+	m.width, m.height = 60, 6 // four rows between the header and status bar
 
-	// 12 visible nodes; window [0..4]. Press Down past the window: each press
+	// 12 visible nodes; window [0..3]. Press Down past the window: each press
 	// moves the cursor one row and follows it. After 10 presses the cursor is
 	// on index 10 (2nd-to-last) and the window is near its clamp.
 	for i := 0; i < 10; i++ {
@@ -879,7 +910,7 @@ func TestMouseWheelScrollsTree(t *testing.T) {
 		map[string][]string{"pkg1": {"TestA", "TestB"}, "pkg2": {"TestC", "TestD"},
 			"pkg3": {"TestE", "TestF"}, "pkg4": {"TestG", "TestH"}})
 	m.focus = paneTree
-	m.width, m.height = 60, 6 // contentHeight = 5 -> window shows 5 of 8 nodes
+	m.width, m.height = 60, 6 // four rows between the header and status bar
 	// Expand all packages so the full flat tree is visible: 4 packages + 8 tests.
 	for _, p := range m.tree.Root.Children {
 		m.tree.ToggleExpand(p)
@@ -908,9 +939,9 @@ func TestMouseWheelScrollsTree(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		m.Update(tea.MouseMsg{Type: tea.MouseWheelDown})
 	}
-	// 12 nodes, height-5 window -> max scroll = 7 (last rows 7..11 shown).
-	if m.treeScroll != 7 {
-		t.Fatalf("treeScroll clamped to %d, want 7", m.treeScroll)
+	// 12 nodes, four visible rows -> max scroll = 8.
+	if m.treeScroll != 8 {
+		t.Fatalf("treeScroll clamped to %d, want 8", m.treeScroll)
 	}
 
 	// Wheel up returns toward the top.
@@ -965,8 +996,8 @@ func TestDiscoveryClearsLoadingAndSetsModule(t *testing.T) {
 	if m.discovering {
 		t.Fatal("discovery still in flight after discoveryMsg arrived")
 	}
-	if m.module != "mod" {
-		t.Fatalf("module = %q, want %q", m.module, "mod")
+	if m.tree.Root.Children[0].Name != "pkg" {
+		t.Fatal("expected a module-relative package label")
 	}
 	if m.tree.Find("mod/pkg") == nil {
 		t.Fatal("package node not populated from discovery")
@@ -1014,50 +1045,23 @@ func TestSpinnerTickAdvancesFrameOnlyWhileDiscovering(t *testing.T) {
 	}
 }
 
-// TestShortPkgPath strips the module prefix from package labels but leaves
-// IDs/status logic untouched (it is a pure render helper).
-func TestShortPkgPath(t *testing.T) {
-	cases := []struct {
-		module, pkg, want string
-	}{
-		{"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer",
-			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tui",
-			"internal/tui"},
-		{"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer",
-			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer",
-			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer"}, // pkg == module: unchanged
-		{"", "example.com/pkg", "example.com/pkg"},                // no module known: unchanged
-		{"example.com/mod", "other.com/x/pkg", "other.com/x/pkg"}, // not under module: unchanged
+func TestModuleRelativeFolderLabels(t *testing.T) {
+	m := New(runner.New(""))
+	const pkg = "example.com/mod/internal/tui"
+	m.Update(discoveryMsg{
+		module: "example.com/mod",
+		pkgs:   []string{pkg},
+		tests:  map[string][]string{pkg: {"TestA"}},
+	})
+	m.width, m.height = 80, 6
+	m.Update(key(tea.KeySpace))
+	view := ansi.Strip(m.View())
+	if !strings.Contains(view, "internal/") || !strings.Contains(view, "tui") ||
+		strings.Contains(view, "internal/tui") || strings.Contains(view, "example.com") {
+		t.Fatalf("unexpected folder labels:\n%s", view)
 	}
-	for _, c := range cases {
-		if got := shortPkgPath(c.module, c.pkg); got != c.want {
-			t.Errorf("shortPkgPath(%q, %q) = %q, want %q", c.module, c.pkg, got, c.want)
-		}
-	}
-}
-
-// TestViewShowsModuleRelativePackageLabel: with the module set, a package row
-// renders its shortened path; the raw full path must not appear in the tree pane
-// (but stays in the node for run matching).
-func TestViewShowsModuleRelativePackageLabel(t *testing.T) {
-	m := seededModel(t,
-		[]string{"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tui"},
-		map[string][]string{
-			"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tui": {"TestA"},
-		})
-	m.module = "gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer"
-	m.width = 60
-	m.height = 6
-
-	rendered := m.View()
-	if !strings.Contains(rendered, "internal/tui") {
-		t.Fatalf("view does not show the shortened package label:\n%s", rendered)
-	}
-	if strings.Contains(rendered, "gitlab.wildberries.ru") {
-		t.Fatalf("view leaks the full import path in the tree pane:\n%s", rendered)
-	}
-	// The node still carries the full path for run targeting.
-	if m.tree.Root.Children[0].PkgPath == "internal/tui" {
-		t.Fatal("PkgPath was shortened; it must stay the full import path for run matching")
+	m.Update(key(tea.KeyDown))
+	if m.tree.Cursor.PkgPath != pkg {
+		t.Fatalf("lost package import path: %q", m.tree.Cursor.PkgPath)
 	}
 }

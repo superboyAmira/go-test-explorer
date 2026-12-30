@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"time"
 
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/runner"
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
@@ -43,28 +44,22 @@ type Model struct {
 	// and kept so the cursor stays visible by ensureCursorVisible.
 	treeScroll int
 
-	// module is the module path returned by discovery (`go list -m`). The tree
-	// pane strips it from package labels so the sidebar shows module-relative
-	// paths (e.g. "internal/tui") instead of full import paths. Empty until
-	// discovery completes.
-	module string
-
 	// discovering is true from startup until discoveryMsg arrives. While true
 	// the tree pane shows an animated "discovering tests" indicator instead of
 	// an empty list.
 	discovering bool
 
-	// spinnerFrame advances each tick (spinInterval) and picks the current
-	// frame of the loading spinner rendered while discovering.
+	// Discovery and test setup share the same spinner frames.
 	spinnerFrame int
+
+	// Go reports the first test start after compilation and TestMain setup.
+	preparingSince time.Time
 
 	// cancel is non-nil while a run is in progress; calling it kills the
 	// current `go test` process group.
 	cancel context.CancelFunc
 
-	// userCanceled is set when the user cancels the run (esc/ctrl+c); it
-	// gates the Running->NotRun reset on the terminating EventRunFinished so
-	// a normally (non-canceled) finished run leaves statuses untouched.
+	// userCanceled distinguishes a requested stop from a failed process.
 	userCanceled bool
 
 	// runAccepted is true from runStartedMsg until the run ends (the
@@ -76,6 +71,10 @@ type Model struct {
 	// err is the last update-level error (discovery failure, run validation
 	// error), shown in the status bar.
 	err error
+}
+
+func (m *Model) preparing() bool {
+	return m.state == stateRunning && !m.preparingSince.IsZero() && !m.userCanceled && m.err == nil
 }
 
 // New returns a TUI model backed by the given runner.

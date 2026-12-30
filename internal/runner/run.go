@@ -143,7 +143,14 @@ func buildArgs(targets []Target) (pkgs []string, runRe string, err error) {
 // streams its test2json output as Events and terminates the run with exactly
 // one EventRunFinished through waitAndFinish.
 func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
-	args := []string{"test", "-json"}
+	// An explicit run must execute the tests, even when the previous
+	// successful result (including its old log timestamps) is cached.
+	args := []string{"test", "-json", "-count=1"}
+	// Each package has its own TestMain and may start a Docker stack.
+	// Serialize folder and module runs, preserving build speed for one package.
+	if len(pkgs) > 1 || strings.HasSuffix(pkgs[0], "/...") {
+		args = append(args, "-p=1")
+	}
 	if r.tags != "" {
 		args = append(args, "-tags="+r.tags)
 	}
@@ -302,14 +309,10 @@ func (r *Runner) stream(cmd *exec.Cmd, stdout io.Reader) error {
 	return cmd.Wait()
 }
 
-// send delivers ev to the events channel, never blocking: if the buffer is
-// full (a slow or stopped consumer) the event is dropped. Losing a status
-// event is preferable to a goroutine that is wedged forever.
+// Preserve event order and apply backpressure when the UI falls behind.
+// The UI drains through EventRunFinished, including after cancellation.
 func (r *Runner) send(ev Event) {
-	select {
-	case r.events <- ev:
-	default:
-	}
+	r.events <- ev
 }
 
 // buildDiagCapLines bounds how many compiler diagnostic lines are held for a
@@ -317,14 +320,14 @@ func (r *Runner) send(ev Event) {
 // last lines (closest to the actual error) survive.
 const buildDiagCapLines = 50
 
-// streamState is the per-stream state of the test2json reader goroutine.
-// translateEvent is stateless over most of the stream; the one exception is a
-// package that fails to build, whose compiler diagnostics arrive BEFORE the
-// package's own events start (as "build-output" events carrying only the
-// ImportPath), so they are buffered here until the package-level fail with
-// FailedBuild flushes them. stream() runs on a single goroutine, so no
-// synchronization is needed.
+// streamState belongs to a single go test invocation. Outputs from
+// different packages can interleave.
 type streamState struct {
+	// Go may emit a timeout panic and fail only the package. Keep the
+	// diagnostic until the package fails, so passing tests that happen to
+	// print similar text are not incorrectly marked as failures.
+	timeouts map[string]Event
+
 	// buildDiag holds the diagnostic lines of the package currently building
 	// (import path + its buffered "build-output" lines). It is reset by the
 	// first non-build-output event, which is the event that follows the build
@@ -365,41 +368,24 @@ func (s *streamState) flushBuildDiag(importPath string) []string {
 	return lines
 }
 
-// translateEvent maps one decoded test2json event to zero or more runner
-// Events:
-//
-//   - run of a test -> EventTestStarted
-//   - pass/fail/skip of a test -> EventTestPassed/EventTestFailed/EventTestSkipped
-//   - pass/skip of the package itself (empty Test) -> nothing (dropped)
-//   - fail of the package itself (empty Test) -> the buffered compiler
-//     diagnostics (EventOutput, Test empty) followed by EventRunError when the
-//     package failed to BUILD (FailedBuild set), so a broken package is not
-//     silent in the TUI; a package that merely failed its tests is dropped
-//     (the individual test failures already arrived)
-//   - output with a Test field -> EventOutput
-//   - output of the package itself (empty Test) -> forwarded as EventOutput
-//     while a build failure is in flight (compiler diagnostics that arrive
-//     through the package's own event stream), dropped otherwise
-//   - build-output -> buffered (s.recordBuildOutput) until the package-level
-//     fail with FailedBuild flushes it
-//
-// The test2json Test field already carries the full subtest path
-// (TestParent/Sub) and is passed through as-is. Package-level output (empty
-// Test) and package-level pass/skip are DROPPED by default: the TUI's output
-// buffer shows test output only, and the package-level bookkeeping (`=== RUN`
-// lines and the `ok pkg 0.1s` summary) would duplicate the statuses the test
-// events already deliver. The one exception is a package that fails to build:
-// under `go test -json` the compiler diagnostics travel on stdout (nothing is
-// written to the process's real stderr), so without special handling a broken
-// package would be completely silent; its diagnostics are surfaced as
-// package-level output plus a run error. The Pkg field on a forwarded
-// package-level output event carries the failing package's import path.
+// Test events drive the tree. At package level only build diagnostics
+// and timeouts are surfaced, leaving ordinary Go summaries out of the log.
 func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 	switch t2j.Action {
 	case "run":
 		return []Event{{Kind: EventTestStarted, Pkg: t2j.Package, Test: t2j.Test}}
 	case "pass", "fail", "skip":
 		if t2j.Test == "" {
+			if timeout, ok := s.timeouts[t2j.Package]; ok && t2j.Action == "fail" {
+				var evs []Event
+				where := t2j.Package
+				if timeout.Test != "" {
+					where = timeout.Test
+					evs = append(evs, Event{Kind: EventTestFailed, Pkg: t2j.Package, Test: timeout.Test})
+				}
+				reason := strings.TrimPrefix(timeout.Line, "panic: ")
+				return append(evs, Event{Kind: EventRunError, Err: fmt.Errorf("%s (%s)", reason, where)})
+			}
 			if t2j.FailedBuild != "" {
 				// The failing package's build failed. Its compiler
 				// diagnostics were either already forwarded (as the
@@ -432,8 +418,16 @@ func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 		// TrimRight strips the trailing newline plus any carriage return
 		// (Windows line endings), so lines arrive clean on every OS.
 		line := strings.TrimRight(t2j.Output, "\r\n")
-		if t2j.Test != "" {
-			return []Event{{Kind: EventOutput, Pkg: t2j.Package, Test: t2j.Test, Line: line}}
+		out := Event{Kind: EventOutput, Pkg: t2j.Package, Test: t2j.Test, Line: line}
+		if strings.HasPrefix(line, "panic: test timed out after ") ||
+			(strings.HasPrefix(line, "*** Test killed") && strings.Contains(line, "ran too long")) {
+			if s.timeouts == nil {
+				s.timeouts = make(map[string]Event)
+			}
+			s.timeouts[t2j.Package] = out
+		}
+		if _, timedOut := s.timeouts[t2j.Package]; t2j.Test != "" || timedOut {
+			return []Event{out}
 		}
 		// Package-level output. When a build failure is in flight, this is
 		// the failing package's own stream (compiler diagnostics, including

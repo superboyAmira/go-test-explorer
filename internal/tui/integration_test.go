@@ -1,10 +1,10 @@
 package tui
 
 import (
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -258,8 +258,7 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 		t.Error("abort must produce a cancel marker (EventRunError 'canceled' or non-nil ExitErr)")
 	}
 	// TestSleeps was guaranteed to be Running at abort time (asserted above);
-	// the canceled finish must have reverted it to NotRun via the
-	// userCanceled-gated ResetToNotRun.
+	// the canceled finish must have reverted it to NotRun via ResetToNotRun.
 	if got := testNode.Status; got != tree.StatusNotRun {
 		t.Errorf("TestSleeps status after abort = %v, want NotRun (reverted by the canceled finish)", got)
 	}
@@ -280,38 +279,45 @@ func TestIntegrationAbortResetsRunningToNotRun(t *testing.T) {
 	}
 }
 
-// TestIntegrationStaleUserCanceledDoesNotWipeStatuses verifies the T1 bug:
-// a stale userCanceled=true left over from a previous run must not cause the
-// NEXT run's normal EventRunFinished to reset all statuses. The guard is
-// that runNode clears userCanceled=false before the run starts, so by the
-// time the next run's EventRunFinished arrives the flag is false and the
-// gate `if m.userCanceled` is not triggered.
-func TestIntegrationStaleUserCanceledDoesNotWipeStatuses(t *testing.T) {
-	m := fixtureModel(t)
-	// Simulate a stale flag left over from a previous canceled run.
-	m.userCanceled = true
+func TestSlashInName(t *testing.T) {
+	m := seededModel(t, []string{"pkg"}, map[string][]string{"pkg": {"TestCases"}})
+	for _, name := range []string{"TestCases", "TestCases/43/44", "TestCases/43/44/child"} {
+		m.applyEvent(runner.Event{Kind: runner.EventTestStarted, Pkg: "pkg", Test: name})
+	}
+	for _, name := range []string{"TestCases/43/44/child", "TestCases/43/44", "TestCases"} {
+		m.applyEvent(runner.Event{Kind: runner.EventTestPassed, Pkg: "pkg", Test: name})
+	}
+	node := m.tree.Find(nodeID("pkg", "TestCases/43/44"))
+	if node == nil || node.Name != "43/44" || len(node.Children) != 1 {
+		t.Fatalf("unexpected subtest: %+v", node)
+	}
+	if m.tree.CountByStatus()[tree.StatusPassed] != 3 || m.tree.StatusOf(m.tree.Find("pkg")) != tree.StatusPassed {
+		t.Fatal("slash in subtest name changed package result")
+	}
+}
 
-	// A new run starts: runNode clears userCanceled=false. We simulate that
-	// by setting the field the same way runNode does (the real runNode path
-	// is exercised by TestIntegrationAbortResetsRunningToNotRun via the esc
-	// key; here we test the invariant directly).
+func TestFinishCleanup(t *testing.T) {
+	m := seededModel(t, []string{"pkg"}, map[string][]string{"pkg": {"TestA", "TestB", "TestC"}})
 	m.state = stateRunning
-	m.userCanceled = false // runNode sets this before the command runs
-	m.tree.SetStatus("example.com/fakemod/pkg1::TestPasses", tree.StatusRunning)
+	m.markRunning(m.tree.Root)
+	ch := make(chan runner.Event, 6)
+	ch <- runner.Event{Kind: runner.EventTestPassed, Pkg: "pkg", Test: "TestA"}
+	ch <- runner.Event{Kind: runner.EventTestFailed, Pkg: "pkg", Test: "TestB"}
+	ch <- runner.Event{Kind: runner.EventRunError, Err: errors.New("test timed out after 1s")}
+	ch <- runner.Event{Kind: runner.EventRunFinished, ExitErr: errors.New("exit status 1")}
+	ch <- runner.Event{Kind: runner.EventTestStarted, Pkg: "pkg", Test: "TestC"}
 
-	// A normal (non-canceled) EventRunFinished: userCanceled is false, so
-	// the gate is not triggered and the Running node is NOT reset.
-	m.applyEvent(runner.Event{Kind: runner.EventRunFinished, ExitErr: nil})
-
-	if m.state != stateIdle {
-		t.Fatalf("state = %v, want idle", m.state)
+	_, next := m.Update(waitForActivity(ch, true)())
+	if next != nil || m.state != stateIdle || len(ch) != 1 {
+		t.Fatal("the batch should stop exactly at the end of the current run")
 	}
-	if m.userCanceled {
-		t.Error("userCanceled must be cleared after EventRunFinished")
+	if m.err == nil || !strings.Contains(m.statusBar(100), "timed out after 1s") {
+		t.Fatalf("lost specific timeout diagnostic: %v", m.err)
 	}
-	// The Running node was NOT reset (the flag was cleared at run start).
-	if got := m.tree.Find("example.com/fakemod/pkg1::TestPasses").Status; got != tree.StatusRunning {
-		t.Errorf("TestPasses status after normal finish = %v, want still Running (flag was cleared at run start)", got)
+	for name, want := range map[string]tree.Status{"TestA": tree.StatusPassed, "TestB": tree.StatusFailed, "TestC": tree.StatusNotRun} {
+		if got := m.tree.Find(nodeID("pkg", name)).Status; got != want {
+			t.Errorf("%s status = %v, want %v", name, got, want)
+		}
 	}
 }
 
@@ -359,66 +365,27 @@ func TestIntegrationRunStartedMsgClearsUserCanceled(t *testing.T) {
 	}
 }
 
-// TestIntegrationUnreadBufferDoesNotWedgeTUI verifies T3: when the events
-// buffer fills (no consumer reading), the runner's drop-on-full path is
-// exercised, and the TUI still receives EventRunFinished via the re-armed
-// waitForActivity drain. The test pushes more than 256 events into a runner
-// whose Events() channel nobody reads, then starts the TUI drain loop and
-// asserts it terminates (Running() flips false and state goes to idle).
-func TestIntegrationUnreadBufferDoesNotWedgeTUI(t *testing.T) {
+// Drive the same commands and batches as Bubble Tea, including the final
+// transition to idle. A run must not need another read after its terminator.
+func TestEventDrain(t *testing.T) {
 	m := fixtureModel(t)
-
-	// Start a run via the model's normal path.
-	runCmd := m.runAll()
-	if runCmd == nil {
-		t.Fatal("runAll returned nil")
-	}
-	switch msg := runCmd().(type) {
-	case runStartedMsg:
-		m.Update(msg)
-	case runErrMsg:
-		t.Fatalf("run did not start: %v", msg.err)
-	default:
-		t.Fatalf("unexpected %T", msg)
-	}
-
-	// Now drain events through Update until the run finishes, with a 30s
-	// deadline. The Q1 fix (re-arm waitForActivity unconditionally on
-	// every eventMsg while state==stateRunning) ensures the drain is
-	// continuous: each eventMsg re-arms the channel read, so the buffer
-	// never fills to the point where the terminator is dropped.
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			ev, ok := <-m.runner.Events()
-			if !ok {
-				return
-			}
-			m.Update(ev)
-			if m.state == stateIdle {
-				return
-			}
-		}
-	}()
-
 	done := make(chan struct{})
 	go func() {
-		wg.Wait()
-		close(done)
+		defer close(done)
+		for cmd := m.runAll(); cmd != nil; {
+			_, cmd = m.Update(cmd())
+		}
 	}()
-
 	select {
 	case <-done:
-		// Success: the drain goroutine exited cleanly and the TUI returned to idle.
 	case <-time.After(30 * time.Second):
-		t.Fatal("TUI did not return to idle within 30s; the drain may have wedged")
+		t.Fatal("timed out draining the event stream")
 	}
-	if m.state != stateIdle {
-		t.Fatalf("state = %v, want idle", m.state)
+	if m.state != stateIdle || m.runner.Running() {
+		t.Fatal("run did not finish")
 	}
-	if m.runner.Running() {
-		t.Error("Running() must be false after the run finishes")
+	counts := m.tree.CountByStatus()
+	if counts[tree.StatusPassed] != 7 || counts[tree.StatusSkipped] != 1 || counts[tree.StatusFailed] != 1 {
+		t.Fatalf("unexpected test counts: %v", counts)
 	}
 }

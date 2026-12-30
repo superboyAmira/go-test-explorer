@@ -29,8 +29,7 @@ import (
 // the process exits immediately after the program closes.
 const discoveryTimeout = 30 * time.Second
 
-// spinInterval is the period between loading-spinner frames while discovery is
-// in flight. ~100 ms gives a smooth animation without taxing the event loop.
+// spinInterval is the period between loading-spinner frames.
 const spinInterval = 100 * time.Millisecond
 
 func (m *Model) Init() tea.Cmd {
@@ -53,6 +52,9 @@ func (m *Model) Init() tea.Cmd {
 // spinnerTickMsg is fired by the idle scheduler each spinInterval while
 // discovery is in flight; it advances the loading-spinner frame.
 type spinnerTickMsg struct{}
+
+// A setup tick comes from the run's event reader, independently of discovery.
+type preparationTickMsg struct{}
 
 // spinnerTick returns the cmd that schedules the next spinnerTickMsg. It is
 // re-armed from the handler only while m.discovering, so it stops firing once
@@ -112,10 +114,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// a validation error would wipe the previous run's output for a run
 		// that never started.
 		m.out.Reset()
-		return m, waitForActivity(m.runner.Events())
+		m.preparingSince = time.Now()
+
+	case preparationTickMsg:
+		m.spinnerFrame++
 
 	case runErrMsg:
 		m.state = stateIdle
+		m.preparingSince = time.Time{}
 		m.cancel = nil
 		// Clear userCanceled too: a validation error means the run never
 		// started; leaving the flag set would apply the canceled-finish
@@ -136,27 +142,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case runner.Event:
-		// runner.Event is the message type of the drained run events (the
-		// runner package is not coupled to bubbletea, but a channel of
-		// runner.Event is a valid tea.Msg; the wrapper type would only
-		// add a type-assertion hop per event).
 		m.applyEvent(msg)
-		// Re-arm the drain unconditionally on every event while a run is
-		// in progress: each drained event must be followed by another
-		// waitForActivity cmd, otherwise the run's terminating
-		// EventRunFinished can be left unread in the runner's buffer and
-		// the TUI wedged in stateRunning forever (the runner drops the
-		// terminator on a full buffer rather than blocking, so a dropped
-		// terminator would never surface). A non-terminating event keeps
-		// the state running and re-arms; EventRunFinished flips the state
-		// to idle first, so the run stops re-arming exactly when it ends.
-		if m.state == stateRunning {
-			return m, waitForActivity(m.runner.Events())
+	case eventBatch:
+		for _, ev := range msg {
+			m.applyEvent(ev)
 		}
-		return m, nil
 	default:
 		return m, nil
 	}
+	if m.state == stateRunning {
+		return m, waitForActivity(m.runner.Events(), m.preparing())
+	}
+	return m, nil
 }
 
 // updateKey routes a decoded key action to the right model operation.
@@ -181,7 +178,7 @@ func (m *Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.tree.ToggleExpand(m.tree.Cursor)
 		}
 	case keyEnter:
-		if m.focus == paneTree && m.state == stateIdle {
+		if m.focus == paneTree && m.state == stateIdle && m.tree.Cursor != nil {
 			return m, m.runNode(m.tree.Cursor)
 		}
 		// Running, or focused on output: Enter does not re-trigger a run.
@@ -216,30 +213,62 @@ func (m *Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateDiscovery installs discovery results into the tree, records the module
-// path for label shortening, and stops the loading spinner. A discovery error
-// is surfaced in the status bar; discovery is no longer in flight either way.
+// updateDiscovery builds the module-relative tree and stops the spinner. Keep successful
+// packages selectable even when another package failed to build.
 func (m *Model) updateDiscovery(msg discoveryMsg) (tea.Model, tea.Cmd) {
 	m.discovering = false
-	m.module = msg.module
 	if msg.err != nil {
-		m.err = msg.err
-		return m, nil
+		m.err = errors.New("discovery failed - see output")
+		if len(msg.pkgs) > 0 {
+			m.err = errors.New("partial discovery - see output")
+		}
+		for _, line := range strings.Split(msg.err.Error(), "\n") {
+			m.out.Append(strings.ReplaceAll(line, "\t", "    "))
+		}
 	}
-	m.tree.SetPackages(msg.pkgs, msg.tests)
+	m.tree.SetModulePackages(msg.module, msg.pkgs, msg.tests)
 	if len(msg.pkgs) > 0 {
 		m.tree.Cursor = m.tree.Root.Children[0]
 	}
 	return m, nil
 }
 
-// waitForActivity returns a cmd that blocks on the events channel until the
-// next Event arrives and delivers it as a runner.Event message. This is the
-// non-blocking "there is activity" pattern: from the bubbletea perspective the
-// cmd is just an async operation that never blocks the event loop.
-func waitForActivity(ch <-chan runner.Event) tea.Cmd {
+type eventBatch []runner.Event
+
+// Block for the first event only. Drain a bounded batch of already queued
+// events per render so verbose tests leave room for keyboard and mouse input.
+func waitForActivity(ch <-chan runner.Event, preparing bool) tea.Cmd {
 	return func() tea.Msg {
-		return <-ch
+		// Race the next frame against the next event in a single reader.
+		// Once tests start the nil timer disables ticks for the rest of the run.
+		var tick <-chan time.Time
+		if preparing {
+			tick = time.After(spinInterval)
+		}
+		var first runner.Event
+		select {
+		case <-tick:
+			return preparationTickMsg{}
+		case first = <-ch:
+		}
+		if first.Kind == runner.EventRunFinished || len(ch) == 0 {
+			return first
+		}
+		const limit = 128
+		batch := make(eventBatch, 1, limit)
+		batch[0] = first
+		for len(batch) < limit {
+			select {
+			case ev := <-ch:
+				batch = append(batch, ev)
+				if ev.Kind == runner.EventRunFinished {
+					return batch
+				}
+			default:
+				return batch
+			}
+		}
+		return batch
 	}
 }
 
@@ -279,6 +308,7 @@ func (m *Model) runAll() tea.Cmd {
 // "targeted run" rules:
 //   - a test:      `^(Test)$`
 //   - a subtest:   `^(Test)$/^(sub)$/^(a)$` (each segment QuoteMeta'd)
+//   - a folder: all its discovered packages, without a test filter
 //   - a package:   `^(T1|T2|...)$` (union of its top-level test names)
 //   - the root/all: `./...` with an empty Run.
 func (m *Model) targetsFor(n *tree.Node) []runner.Target {
@@ -286,6 +316,12 @@ func (m *Model) targetsFor(n *tree.Node) []runner.Target {
 		return []runner.Target{{Pkg: "./...", Run: ""}}
 	}
 	switch n.Kind {
+	case tree.KindFolder:
+		var targets []runner.Target
+		n.ForEachPackage(func(pkg *tree.Node) {
+			targets = append(targets, runner.Target{Pkg: pkg.PkgPath})
+		})
+		return targets
 	case tree.KindPackage:
 		return []runner.Target{{Pkg: n.PkgPath, Run: unionRun(n)}}
 	case tree.KindTest:
@@ -293,42 +329,19 @@ func (m *Model) targetsFor(n *tree.Node) []runner.Target {
 	case tree.KindSubtest:
 		return []runner.Target{{Pkg: n.PkgPath, Run: subtestRun(n.FullName)}}
 	}
-	// n.Kind has only the three values above (nil and root are handled
-	// before the switch), so the switch is exhaustive.
 	return nil
 }
 
-// markRunning flips the affected nodes to Running, mirroring the targets that
-// runNode will start. Package status is derived (StatusOf), not stored, so only
-// test/subtest nodes are set. For the root/all case every package's top-level
-// tests are marked. A subtest inserted mid-run by InsertTest/InsertSubtest is
-// also walked (not just the direct test children), so a node created while the
-// run is in flight starts out Running instead of NotRun until its first event.
+// Only the selected test and its descendants, or the tests under a selected
+// folder or package, take part in the run. Container nodes derive their status.
 func (m *Model) markRunning(n *tree.Node) {
-	if n == nil || n == m.tree.Root {
-		if m.tree.Root == nil {
-			return
-		}
-		tree.ForEachTest(m.tree.Root, m.walkRunning)
-		return
+	if n == nil {
+		n = m.tree.Root
 	}
-	switch n.Kind {
-	case tree.KindPackage:
-		tree.ForEachTest(n, m.walkRunning)
-	case tree.KindTest, tree.KindSubtest:
-		m.walkRunning(n)
+	if n.Kind == tree.KindTest || n.Kind == tree.KindSubtest {
+		n.Status = tree.StatusRunning
 	}
-}
-
-// walkRunning sets n and every test-like descendant (KindTest or KindSubtest)
-// to Running. Walking KindTest too covers top-level test names that contain a
-// "/" (a single test node, not a subtest chain): the -run regexp matches only
-// the test name, so such a node is not actually re-run, but marking it is
-// harmless and keeps the invariant "every node under a running target is
-// Running or terminal".
-func (m *Model) walkRunning(n *tree.Node) {
-	n.Status = tree.StatusRunning
-	tree.ForEachTest(n, m.walkRunning)
+	tree.ForEachTest(n, func(test *tree.Node) { test.Status = tree.StatusRunning })
 }
 
 // applyEvent updates the tree and output buffer from one runner event. It is
@@ -336,7 +349,8 @@ func (m *Model) walkRunning(n *tree.Node) {
 func (m *Model) applyEvent(ev runner.Event) {
 	status, isTest := eventStatus(ev.Kind)
 	if isTest {
-		m.ensureTestNode(ev.Pkg, ev.Test)
+		m.preparingSince = time.Time{}
+		m.tree.InsertTest(ev.Pkg, ev.Test)
 		m.tree.SetStatus(nodeID(ev.Pkg, ev.Test), status)
 		return
 	}
@@ -350,11 +364,12 @@ func (m *Model) applyEvent(ev runner.Event) {
 			m.err = ev.Err
 		}
 	case runner.EventRunFinished:
-		// Only a user-canceled run reverts in-flight Running nodes to NotRun;
-		// a finished (even failed) run leaves whatever statuses the events
-		// delivered untouched.
-		if m.userCanceled {
-			m.tree.ResetToNotRun()
+		m.preparingSince = time.Time{}
+		// A package can exit before every selected test starts. Keep
+		// terminal results, but never show running nodes in an idle tree.
+		m.tree.ResetToNotRun()
+		if ev.ExitErr != nil && m.err == nil && !m.userCanceled {
+			m.err = fmt.Errorf("go test: %w", ev.ExitErr)
 		}
 		m.state = stateIdle
 		m.cancel = nil
@@ -381,35 +396,6 @@ func eventStatus(kind runner.EventKind) (tree.Status, bool) {
 	default:
 		return tree.StatusNotRun, false
 	}
-}
-
-// ensureTestNode inserts the subtest chain for a test-name path so its node
-// exists before a status is applied. Top-level tests (no '/') normally already
-// exist from discovery; if discovery missed one (the node is absent) it is
-// created via InsertTest so the event is not silently dropped. A missing
-// parent for a subtest is a no-op (InsertSubtest returns nil).
-func (m *Model) ensureTestNode(pkg, full string) {
-	if pkg == "" || full == "" {
-		return
-	}
-	if m.tree.Find(nodeID(pkg, full)) != nil {
-		return
-	}
-	parent, seg := splitTestPath(full)
-	if parent == "" {
-		m.tree.InsertTest(pkg, seg)
-		return
-	}
-	m.tree.InsertSubtest(pkg, parent, seg)
-}
-
-// splitTestPath splits a full test name into its parent path and last segment.
-func splitTestPath(full string) (parent, seg string) {
-	i := strings.LastIndexByte(full, '/')
-	if i < 0 {
-		return "", full
-	}
-	return full[:i], full[i+1:]
 }
 
 // nodeID builds the tree node ID for a test/subtest: pkg + "::" + fullName,

@@ -52,13 +52,9 @@ func NewWithTags(workDir, tags string) *Runner {
 	}
 }
 
-// Events returns the channel that receives Events from the latest run. It is
-// buffered (256); a slow consumer may observe the reader goroutine blocking
-// once the buffer fills, and status events (test started/passed/failed/skipped,
-// output) are dropped rather than block when the buffer is full. The
-// terminating EventRunFinished is always delivered: waitAndFinish uses a
-// blocking send for it, so it waits for a reader rather than being dropped.
-// The channel is shared between runs and never closed.
+// Events returns the buffered channel shared between runs. Consumers
+// must drain it through EventRunFinished, even after cancellation. A full
+// queue pauses the reader instead of discarding output or status changes.
 func (r *Runner) Events() <-chan Event {
 	return r.events
 }
@@ -93,7 +89,9 @@ func goBinary() error {
 // Packages without test files are omitted from both the list and the map.
 // A module with no tests at all is not an error: it yields empty results.
 //
-// By default Discover uses go test -list. With explicit tags it reads the
+// By default Discover uses go test -list. If some packages fail, it returns
+// the successfully listed packages alongside the error. Cancellation and
+// stream failures discard incomplete results. With explicit tags it reads the
 // test files selected by go list without running init or TestMain. In that
 // mode compilation errors may surface only when a test is run.
 func (r *Runner) Discover(ctx context.Context, dir string) (pkgs []string, tests map[string][]string, module string, err error) {

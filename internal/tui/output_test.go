@@ -196,29 +196,62 @@ func TestOutputBufferResetClearsAndReturnsToFollow(t *testing.T) {
 	}
 }
 
-func TestOutputBufferViewPadsAndTruncatesToWidth(t *testing.T) {
+func TestOutputBufferViewWrapsWideLinesToWidth(t *testing.T) {
 	b := newOutputBuffer()
 	b.Append("abc")
 	b.Append("longer-than-width")
 
-	// Height 2 shows both lines; each line is exactly 5 runes wide.
+	// A following height-2 view shows the last two *rows*, and a line wider than
+	// the pane is wrapped into multiple rows instead of truncated: the tail
+	// "n-wid" is a full row, and the last wrapped chunk "th" is padded. No row
+	// may ever exceed the pane width (that is what previously spilled characters
+	// past the half-screen boundary).
 	rendered := b.View(5, 2)
 	rows := strings.Split(rendered, "\n")
 	if len(rows) != 2 {
 		t.Fatalf("got %d rows, want 2", len(rows))
 	}
-	if len(rows[0]) != 5 {
-		t.Fatalf("row 0 width = %d, want 5", len(rows[0]))
+	for i, r := range rows {
+		if len([]rune(r)) != 5 {
+			t.Fatalf("row %d width = %d runes, want 5 (%q)", i, len([]rune(r)), r)
+		}
 	}
-	if len(rows[1]) != 5 {
-		t.Fatalf("row 1 width = %d, want 5", len(rows[1]))
+	// Height 5 shows every wrapped row of the two lines: "abc", then the four
+	// chunks of "longer-than-width" (17 runes at width 5 -> "longe","r-tha","n-wid","th").
+	rendered = b.View(5, 6)
+	got := trimRows(rendered)
+	want := []string{"abc", "longe", "r-tha", "n-wid", "th"}
+	assertStrings(t, got[:5], want)
+	// A blank final row is padded, not dropped.
+	if got[5] != "" {
+		t.Fatalf("row 5 = %q, want blank", got[5])
 	}
-	if rows[0] != "abc  " {
-		t.Fatalf("row 0 = %q, want %q", rows[0], "abc  ")
-	}
-	if rows[1] != "longe" {
-		t.Fatalf("row 1 = %q, want %q", rows[1], "longe")
-	}
+}
+
+func TestOutputBufferScrollCountsWrappedRows(t *testing.T) {
+	// Scrolling is in terminal rows, not raw log lines: a wide line takes
+	// several rows, so ScrollUp moves by rows and cannot land mid-line.
+	b := newOutputBuffer()
+	// 3 raw lines; the middle is wide and wraps to 3 rows at width 5 -> rows
+	// are ["a", "01234", "56789", "b"] (4 rows).
+	b.Append("a")
+	b.Append("0123456789")
+	b.Append("b")
+
+	// Following height-2 shows the last 2 rows: "56789","b".
+	b.View(5, 2)
+	got := trimRows(b.View(5, 2))
+	assertStrings(t, got, []string{"56789", "b"})
+
+	// Scroll up fills the window toward the top with wrapped rows.
+	b.ScrollUp(2) // scroll = 2 -> first = 4-2-2 = 0 -> rows 0..1
+	got = trimRows(b.View(5, 2))
+	assertStrings(t, got, []string{"a", "01234"})
+
+	// One more ScrollUp is clamped to the top (no change).
+	b.ScrollUp(3)
+	got = trimRows(b.View(5, 2))
+	assertStrings(t, got, []string{"a", "01234"})
 }
 
 func TestOutputBufferZeroSize(t *testing.T) {
@@ -265,21 +298,38 @@ func TestOutputBufferPageUpEdges(t *testing.T) {
 	assertStrings(t, got, []string{"only", "second"})
 }
 
-func TestOutputBufferViewTruncationAtRuneBoundary(t *testing.T) {
-	// A multi-byte line truncated mid-rune must not render a replacement
-	// character: the cut backs up to the last full rune.
+func TestOutputBufferViewWrapsAtRuneBoundary(t *testing.T) {
+	// A multi-byte line wrapped at a width that is not a byte boundary must not
+	// render a replacement character: wrapping works on runes, so each row is a
+	// whole number of runes and never splits a multi-byte sequence.
 	b := newOutputBuffer()
-	b.Append("тест")         // 8 bytes: each rune is 2 bytes
-	rendered := b.View(5, 1) // 5 is not a rune boundary
+	b.Append("тест") // 8 bytes: each rune is 2 bytes. 4 runes fit width 5 whole.
+	rendered := b.View(5, 1)
 	row := strings.Split(rendered, "\n")[0]
 	if strings.ContainsRune(row, '�') {
 		t.Fatalf("view at width 5 split a rune: %q", row)
 	}
-	if len(row) > 5 {
-		t.Fatalf("row width = %d, want <= 5", len(row))
+	if n := len([]rune(row)); n > 5 {
+		t.Fatalf("row width = %d runes, want <= 5", n)
 	}
-	// The visible prefix must be valid UTF-8.
 	if !utf8.ValidString(row) {
 		t.Fatalf("row is not valid UTF-8: %q", row)
+	}
+
+	// A line wider than the pane splits on rune boundaries only: the cut is
+	// between runes, so every emitted row stays valid UTF-8 with no replacement
+	// characters.
+	b = newOutputBuffer()
+	b.Append("тест-с-длинным-названием")
+	for _, row := range strings.Split(b.View(5, 20), "\n") {
+		if strings.ContainsRune(row, '�') {
+			t.Fatalf("wrapping split a rune: %q", row)
+		}
+		if !utf8.ValidString(row) {
+			t.Fatalf("wrapped row is not valid UTF-8: %q", row)
+		}
+		if n := len([]rune(row)); n > 5 {
+			t.Fatalf("wrapped row width = %d runes, want <= 5", n)
+		}
 	}
 }

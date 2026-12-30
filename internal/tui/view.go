@@ -3,26 +3,13 @@ package tui
 import (
 	"strconv"
 	"strings"
-	"unicode/utf8"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
 )
-
-// truncateRune shortens s to at most width bytes, backing up to the start of
-// the last fully fitting rune so a multi-byte sequence is never split. It
-// returns s unchanged when it already fits.
-func truncateRune(s string, width int) string {
-	if len(s) <= width {
-		return s
-	}
-	cut := width
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
 
 // View renders the whole UI: the tree on the left, the output buffer on the
 // right, and a status line at the bottom.
@@ -31,30 +18,52 @@ func (m *Model) View() string {
 		return ""
 	}
 
-	contentHeight := m.height
-	if contentHeight > 1 {
-		contentHeight-- // reserve one row for the status bar
+	if m.height == 1 {
+		return m.statusBar(m.width)
 	}
 
-	leftW := m.width / 2
-	if leftW < 1 {
-		leftW = 1
+	height := m.treePaneHeight()
+	// Reserve a divider and a gutter without changing widths on Tab.
+	gutter := min(2, max(0, m.width-2))
+	leftW := max(1, (m.width-gutter)/2)
+	rightW := m.width - leftW - gutter
+	left := m.treePane(leftW, height)
+	right := m.out.View(rightW, height)
+	if m.preparing() && len(m.out.lines) == 0 && rightW > 0 {
+		// Draw the placeholder outside the scrollback and keep diagnostics visible.
+		label := "Preparing test environment"
+		if rightW < len(label)+2 {
+			label = "Preparing"
+		}
+		line := spinnerStyle(m.spinnerChar() + " " + label)
+		right = lipgloss.Place(rightW, height, lipgloss.Center, lipgloss.Center,
+			ansi.Truncate(line, rightW, ""))
 	}
-	// The right pane takes whatever is left; on a one-column terminal it can
-	// be 0, which outputBuffer.View treats as an empty pane. Clamping
-	// rightW to a minimum of 1 independently of leftW would make the two
-	// panes sum to more than m.width and push the combined row wider.
-	rightW := m.width - leftW
-	left := m.treePane(leftW, contentHeight)
-	right := m.out.View(rightW, contentHeight)
-	if m.focus == paneTree {
-		right = dim(right)
-	} else {
-		left = dim(left)
+	if m.hasHeaders() {
+		packages := quantity(m.tree.Root.PackageCount(), "package")
+		logs := quantity(len(m.out.lines), "line")
+		if m.out.scroll > 0 {
+			logs = "↑ " + quantity(m.out.scroll, "row")
+		}
+		left = paneHeader("TESTS", packages, leftW, m.focus == paneTree) + "\n" + left
+		right = paneHeader("LOGS", logs, rightW, m.focus == paneOutput) + "\n" + right
 	}
 
-	pane := joinHorizontal(left, right)
-	return pane + "\n" + m.statusBar(m.width)
+	divider := dim(fitLine("│", gutter))
+	column := strings.Repeat(divider+"\n", m.height-2) + divider
+	body := lipgloss.JoinHorizontal(lipgloss.Top, left, column, right)
+	return body + "\n" + m.statusBar(m.width)
+}
+
+func quantity(n int, unit string) string {
+	if n != 1 {
+		unit += "s"
+	}
+	return strconv.Itoa(n) + " " + unit
+}
+
+func (m *Model) hasHeaders() bool {
+	return m.height >= 3 && m.width >= 20
 }
 
 // treePane renders the visible tree nodes as rows. Each row is indented by
@@ -62,7 +71,7 @@ func (m *Model) View() string {
 // icon, and the row under the cursor is highlighted. Every row is truncated
 // (rune-boundary-safe) to width before rendering so a long package path or
 // label never overflows into the output pane. The pane is padded to exactly
-// height rows, each width runes wide.
+// height rows, each width cells wide.
 //
 // A display window slides over VisibleNodes: treeScroll rows are hidden above
 // the pane top, and when more nodes than height are visible the window clamps
@@ -92,7 +101,7 @@ func (m *Model) treePane(width, height int) string {
 		// animated "discovering tests" line instead of an empty pane, so a slow
 		// `go test -list` startup is never silent.
 		line := spinnerStyle(m.spinnerChar()) + " discovering tests…"
-		sb.WriteString(padLine(truncateRune(line, width), width))
+		sb.WriteString(fitLine(line, width))
 		for row := 1; row < height; row++ {
 			sb.WriteByte('\n')
 			sb.WriteString(strings.Repeat(" ", width))
@@ -108,7 +117,7 @@ func (m *Model) treePane(width, height int) string {
 			sb.WriteString(strings.Repeat(" ", width))
 			continue
 		}
-		sb.WriteString(padLine(truncateRune(m.treeRow(nodes[idx]), width), width))
+		sb.WriteString(m.treeRow(nodes[idx], width))
 	}
 	return sb.String()
 }
@@ -123,54 +132,42 @@ func (m *Model) spinnerChar() string {
 	return spinnerFrames[m.spinnerFrame%len(spinnerFrames)]
 }
 
-// treeRow renders a single node row with indentation, arrow, icon and name.
-func (m *Model) treeRow(n *tree.Node) string {
-	depth := m.depth(n)
-	indent := strings.Repeat("  ", depth)
-
-	var arrow string
+// treeRow renders selection as one style. Nested ANSI resets inside a
+// highlighted row would clear its background after the arrow or status.
+func (m *Model) treeRow(n *tree.Node, width int) string {
+	indent := strings.Repeat("  ", m.depth(n))
+	arrow := "  "
 	if len(n.Children) > 0 {
+		arrow = "> "
 		if n.Expanded {
-			arrow = arrowStyle("v ")
-		} else {
-			arrow = arrowStyle("> ")
+			arrow = "v "
 		}
-	} else {
-		arrow = "  "
 	}
 
-	status := n.Status
-	if n.Kind == tree.KindPackage {
+	status, label := n.Status, n.Name
+	group := n.Kind == tree.KindPackage || n.Kind == tree.KindFolder
+	if group {
 		status = m.tree.StatusOf(n)
 	}
-	icon := statusStyle(status).Render(statusIcon(status))
-
-	label := n.Name
-	if n.Kind == tree.KindPackage {
-		label = shortPkgPath(m.module, n.PkgPath)
+	if n.Kind == tree.KindFolder {
+		label += "/  (" + quantity(n.PackageCount(), "package") + ")"
+	} else if n.Kind == tree.KindPackage && label == "." {
+		label = ". (this package)"
 	}
-
-	row := indent + arrow + icon + " " + label
+	icon := statusIcon(status)
+	marker := "  "
 	if n == m.tree.Cursor {
-		return selectedStyle(lipgloss.NewStyle()).Render(row)
+		marker = "› "
+		if m.focus == paneTree {
+			row := marker + indent + arrow + icon + " " + label
+			return selectionStyle.Render(fitLine(row, width))
+		}
 	}
-	return row
-}
-
-// shortPkgPath shortens a package import path for display by stripping the
-// module prefix, so the sidebar shows the module-relative path (e.g.
-// "internal/tui") instead of the full "gitlab.wildberries.ru/.../internal/tui"
-// — "начиная от имя проекта и выше". When the module is unknown (empty) or the
-// package does not live under it, the full path is returned unchanged.
-func shortPkgPath(module, pkg string) string {
-	if module == "" || pkg == module {
-		return pkg
+	if group {
+		label = lipgloss.NewStyle().Bold(true).Render(label)
 	}
-	prefix := module + "/"
-	if strings.HasPrefix(pkg, prefix) {
-		return strings.TrimPrefix(pkg, prefix)
-	}
-	return pkg
+	row := marker + indent + dim(arrow) + statusStyle(status).Render(icon) + " " + label
+	return fitLine(row, width)
 }
 
 // depth returns the node's depth below the tree root (0 for a package node).
@@ -202,15 +199,13 @@ func (m *Model) scrollTree(delta int) {
 	}
 }
 
-// treePaneHeight returns the height the tree pane renders at (the content
-// height: the window excludes the status bar row). It feeds scrollTree's clamp
-// so scroll and render agree on the window size.
+// Navigation, wheel scrolling and rendering share the same viewport.
 func (m *Model) treePaneHeight() int {
-	h := m.height
-	if h > 1 {
+	h := m.height - 1
+	if m.hasHeaders() {
 		h--
 	}
-	return h
+	return max(0, h)
 }
 
 // ensureCursorVisible slides the tree display window so the cursor's row is on
@@ -259,33 +254,33 @@ func (m *Model) statusBar(width int) string {
 	if width <= 0 {
 		return ""
 	}
-	var left string
-	switch m.state {
-	case stateRunning:
-		left = "RUNNING"
-	case stateIdle:
-		left = "IDLE"
+	state := lipgloss.NewStyle().Bold(true).Render("IDLE")
+	if m.state == stateRunning {
+		label := "RUNNING"
+		if m.preparing() {
+			elapsed := time.Since(m.preparingSince).Truncate(time.Second)
+			label = m.spinnerChar() + " PREPARING " + elapsed.String()
+		}
+		state = statusStyle(tree.StatusRunning).Bold(true).Render(label)
 	}
 
 	counts := m.tree.CountByStatus()
-	stats := "passed " + strconv.Itoa(counts[tree.StatusPassed]) +
-		" · failed " + strconv.Itoa(counts[tree.StatusFailed]) +
-		" · skipped " + strconv.Itoa(counts[tree.StatusSkipped])
+	count := func(label string, status tree.Status) string {
+		text := label + " " + strconv.Itoa(counts[status])
+		if counts[status] == 0 {
+			return dim(text)
+		}
+		return statusStyle(status).Bold(true).Render(text)
+	}
+	stats := count("passed", tree.StatusPassed) + " · " +
+		count("failed", tree.StatusFailed) + " · " + count("skipped", tree.StatusSkipped)
 
-	var right string
+	hint := "tab → logs · ↑↓ move · space expand · enter run · r all · esc cancel · ctrl+c quit"
+	if m.focus == paneOutput {
+		hint = "tab → tests · ↑↓ scroll · pgup/pgdn page · esc cancel · ctrl+c quit"
+	}
 	if m.err != nil {
-		right = m.err.Error()
-	} else {
-		right = "↑↓ move · ←/→/space expand · enter run · tab focus · r all · esc cancels · ctrl+c cancel/quit"
+		hint = statusStyle(tree.StatusFailed).Render(m.err.Error())
 	}
-
-	line := ""
-	if left != "" {
-		line = left + "  "
-	}
-	line += stats
-	if line != "" {
-		line += "   " + dim(right)
-	}
-	return padLine(truncateRune(line, width), width)
+	return fitLine(state+"  "+stats+"   "+hint, width)
 }

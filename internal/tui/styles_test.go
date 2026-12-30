@@ -8,10 +8,7 @@ import (
 	"gitlab.wildberries.ru/ext-delivery/extdelivery-quality/go-test-explorer/internal/tree"
 )
 
-// TestStatusStyleClasses asserts the MVP color palette: green pass, red fail,
-// yellow running, dim gray not run (and skipped, which renders gray as it has
-// no dedicated class). Each status must map to its own foreground color, so a
-// future palette change is caught here rather than only visually.
+// Each status has a separate color, including skipped and not run.
 func TestStatusStyleClasses(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -22,7 +19,7 @@ func TestStatusStyleClasses(t *testing.T) {
 		{"failed", tree.StatusFailed, lipgloss.Color(colFailed)},
 		{"running", tree.StatusRunning, lipgloss.Color(colRunning)},
 		{"not run", tree.StatusNotRun, lipgloss.Color(colNotRun)},
-		{"skipped", tree.StatusSkipped, lipgloss.Color(colNotRun)},
+		{"skipped", tree.StatusSkipped, lipgloss.Color(colSkipped)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -33,11 +30,12 @@ func TestStatusStyleClasses(t *testing.T) {
 		})
 	}
 
-	// The palette must be distinct per class (no two statuses share a color
-	// unless intentionally, e.g. skipped sharing the not-run gray).
-	if colPassed == colFailed || colPassed == colRunning || colPassed == colNotRun ||
-		colFailed == colRunning || colFailed == colNotRun || colRunning == colNotRun {
-		t.Fatal("status color classes collide: pass/fail/running/notrun must be distinct")
+	seen := make(map[lipgloss.Color]bool)
+	for _, tc := range cases {
+		if seen[tc.want] {
+			t.Errorf("duplicate color for %s", tc.name)
+		}
+		seen[tc.want] = true
 	}
 }
 
