@@ -81,6 +81,8 @@ type Node struct {
 	FullName string
 	// PkgPath is the package import path this node belongs to.
 	PkgPath string
+	// PackageError records failures outside named tests, such as TestMain.
+	PackageError error
 	// Status is the stored status of a test/subtest node.
 	Status Status
 	// Expanded controls whether Children are shown by VisibleNodes.
@@ -187,6 +189,13 @@ func (t *Tree) ensurePackageNode(pkg string) *Node {
 	} else {
 		parent.Children = append(parent.Children, n)
 	}
+	return n
+}
+
+// FailPackage also handles packages missing from discovery, such as build failures.
+func (t *Tree) FailPackage(pkg string, err error) *Node {
+	n := t.ensurePackageNode(pkg)
+	n.PackageError = err
 	return n
 }
 
@@ -453,7 +462,7 @@ func (t *Tree) CountByStatus() map[Status]int {
 // StatusOf computes the effective status of a folder or package from its descendant
 // test/subtest nodes. Package status is never stored; it is derived on demand:
 //
-//   - Failed if at least one descendant test/subtest is Failed;
+//   - Failed if any package or test under the node failed;
 //   - else Running if at least one descendant is Running;
 //   - else Passed if there is at least one descendant test/subtest and every
 //     one of them has a terminal status (Passed/Failed/Skipped);
@@ -467,6 +476,11 @@ func (t *Tree) StatusOf(n *Node) Status {
 	}
 	hasTest := false
 	anyFailed := false
+	n.ForEachPackage(func(pkg *Node) {
+		if pkg.PackageError != nil {
+			anyFailed = true
+		}
+	})
 	anyRunning := false
 	allTerminal := true
 	ForEachTest(n, func(x *Node) {

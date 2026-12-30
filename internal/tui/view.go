@@ -281,6 +281,11 @@ func (m *Model) statusBar(width int) string {
 	}
 	if m.err != nil {
 		hint = statusStyle(tree.StatusFailed).Render(m.err.Error())
+	} else if len(m.packageFailures) > 0 {
+		hint = "see logs"
+	}
+	if len(m.packageFailures) > 0 {
+		stats = statusStyle(tree.StatusFailed).Bold(true).Render(quantity(len(m.packageFailures), "package error")) + " · " + stats
 	}
 	return fitLine(state+"  "+stats+"   "+hint, width)
 }

@@ -559,6 +559,7 @@ func TestTranslateEventBuildFailure(t *testing.T) {
 
 	// 5. A package whose tests fail (no FailedBuild): package-level fail is
 	//    still dropped (the individual test failures already arrived).
+	st.translateEvent(&test2jsonEvent{Action: "fail", Package: "p", Test: "TestFails"})
 	got = st.translateEvent(&test2jsonEvent{Action: "fail", Package: "p"})
 	if got != nil {
 		t.Errorf("package-level fail without FailedBuild -> %v, want dropped", got)

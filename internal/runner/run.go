@@ -3,10 +3,12 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -46,8 +48,8 @@ type test2jsonEvent struct {
 }
 
 // Run starts a test run for targets and returns immediately after validation.
-// It builds ONE `go test -json` invocation for all targets: the positional
-// arguments are the deduplicated, sorted package paths from the targets, and
+// Integration packages run in separate processes, sequentially. For all
+// runs the positional arguments are deduplicated and sorted, and
 // the single -run regexp is the union of all distinct non-empty Run values
 // joined with `|` (omitted when every target has an empty Run). A reader
 // goroutine decodes the test2json stream and translates it into Events on the
@@ -93,7 +95,7 @@ func (r *Runner) Run(ctx context.Context, targets []Target) error {
 }
 
 // buildArgs reduces targets to the positional package list and the single
-// -run regexp for ONE `go test` invocation. Duplicated packages across
+// -run regexp for the run. Duplicated packages across
 // targets collapse into one positional argument (dedup, sorted); the -run
 // regexp is the union of all distinct non-empty Run values joined with `|`
 // (each value is already `^...$`-wrapped). An empty Run on ANY target
@@ -138,11 +140,62 @@ func buildArgs(targets []Target) (pkgs []string, runRe string, err error) {
 	return pkgs, strings.Join(runVals, "|"), nil
 }
 
-// run is the asynchronous body of Run, started as a goroutine after Run's
-// validation succeeded. It executes the single `go test -json` invocation,
-// streams its test2json output as Events and terminates the run with exactly
-// one EventRunFinished through waitAndFinish.
+// Testcontainers groups resources by the parent go process. Even with -p=1
+// a previous package's cleanup can remove the next package's containers
+// during TestMain. Keep cleanup enabled and give each suite a new parent.
 func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
+	err := r.runPackages(ctx, pkgs, runRe)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+		r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: canceled: %w", err)})
+	} else if _, exit := err.(*exec.ExitError); err != nil && !exit {
+		r.send(Event{Kind: EventRunError, Err: err})
+	}
+	r.waitAndFinish(err)
+}
+
+func (r *Runner) runPackages(ctx context.Context, pkgs []string, runRe string) error {
+	tags := strings.Fields(strings.ReplaceAll(r.tags, ",", " "))
+	if !slices.Contains(tags, "integration") {
+		return r.runCommand(ctx, pkgs, runRe)
+	}
+	// The tree supplies exact paths for folders. Expand the module pattern
+	// at run time so new packages and build failures remain visible.
+	if len(pkgs) == 1 && pkgs[0] == "./..." {
+		cmd := exec.CommandContext(ctx, "go", "list", "-e", "-tags="+r.tags, "./...")
+		cmd.Dir = r.workDir
+		list, err := cmd.Output()
+		if err != nil {
+			if exit, ok := err.(*exec.ExitError); ok {
+				return fmt.Errorf("go list: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+			}
+			return fmt.Errorf("go list: %w", err)
+		}
+		pkgs = strings.Fields(string(list))
+		if len(pkgs) == 0 {
+			return errors.New("go list: no packages matched ./...")
+		}
+	}
+	var firstErr error
+	for _, pkg := range pkgs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.send(Event{Kind: EventPackageStarted, Pkg: pkg})
+		err := r.runCommand(ctx, []string{pkg}, runRe)
+		if err != nil {
+			if _, ok := err.(*exec.ExitError); !ok {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func (r *Runner) runCommand(ctx context.Context, pkgs []string, runRe string) error {
 	// An explicit run must execute the tests, even when the previous
 	// successful result (including its old log timestamps) is cached.
 	args := []string{"test", "-json", "-count=1"}
@@ -159,78 +212,32 @@ func (r *Runner) run(ctx context.Context, pkgs []string, runRe string) {
 	}
 	args = append(args, pkgs...)
 
-	if err := goBinary(); err != nil {
-		r.waitAndFinish(fmt.Errorf("run: go binary not found in PATH: %w", err))
-		return
-	}
-
-	// Plain exec.Command (not CommandContext): cancellation is handled
-	// explicitly below, which kills the whole process group (on unix; on
-	// windows the go process itself is killed) so the go tool's
-	// compile/test child processes die with it.
-	cmd := exec.Command("go", args...)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = r.workDir
-	// Setpgid puts the command in its own process group, the prerequisite for
-	// killing the group on unix.
 	setPgid(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		r.waitAndFinish(fmt.Errorf("run: stdout pipe: %w", err))
-		return
+		return fmt.Errorf("run: stdout pipe: %w", err)
 	}
 	stderr := &cappedWriter{buf: make([]byte, 0, 4096)}
 	cmd.Stderr = stderr
-
-	if err := cmd.Start(); err != nil {
-		r.waitAndFinish(fmt.Errorf("run: start go test: %w", err))
-		return
-	}
-
-	// Cancellation watcher: kills the process group and force-closes stdout
-	// as soon as the context is done, without waiting for the stream reader.
-	// Force-closing stdout unblocks a child that stopped producing output
-	// (e.g. blocked on stdin) so the reader's Wait returns and the run cannot
-	// hang with the UI stuck in "running".
-	//
-	// done is closed by run() right after stream() returns (i.e. after
-	// cmd.Wait has reaped the process). The watcher selects on it so a cancel
-	// pressed after a normal exit cannot SIGKILL a process group whose pid
-	// may already have been reused: it only ever kills a live group.
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-done:
-			return // the run already finished normally; nothing to cancel
-		}
+	// Wait joins the context watcher before the next package can start.
+	r.killKilled.Store(0)
+	cmd.Cancel = func() error {
 		killProcessGroup(r, cmd)
 		_ = stdout.Close()
-	}()
-
+		return nil
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("run: start go test: %w", err)
+	}
 	waitErr := r.stream(cmd, stdout)
-	close(done)
-
-	// After stream() has returned (i.e. cmd.Wait has reaped the process),
-	// ctx.Err() is a stable, race-free way to tell whether the user
-	// canceled: stream() returning implies Wait has finished, so the
-	// watcher's kill (if any) has already completed and ctx's state is
-	// settled.
-	if ctx.Err() != nil {
-		r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: canceled: %w", ctx.Err())})
-		waitErr = ctx.Err()
-	} else if waitErr != nil {
-		// A nonzero `go test` exit (failing tests) is a normal finished
-		// run: the failures already arrived as test events. A package that
-		// failed to build is already surfaced through the stdout JSON stream
-		// by translateEvent (build-output -> package output + a run error)
-		// and writes nothing to the process's real stderr, so any stderr
-		// content here is a setup error (e.g. a missing/unknown target
-		// package, where go exits before emitting any JSON).
-		if stderrNote := strings.TrimSpace(stderr.String()); stderrNote != "" {
-			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: stderr: %s", stderrNote)})
+	if waitErr != nil && ctx.Err() == nil {
+		if note := strings.TrimSpace(stderr.String()); note != "" {
+			r.send(Event{Kind: EventRunError, Err: fmt.Errorf("run: stderr: %s", note)})
 		}
 	}
-	r.waitAndFinish(waitErr)
+	return waitErr
 }
 
 // killOnce applies the shared kill guard to the in-flight run: a nil
@@ -315,14 +322,17 @@ func (r *Runner) send(ev Event) {
 	r.events <- ev
 }
 
-// buildDiagCapLines bounds how many compiler diagnostic lines are held for a
-// package that fails to build: everything before the cap is dropped, so the
-// last lines (closest to the actual error) survive.
-const buildDiagCapLines = 50
+// Keep a bounded tail of compiler and package output for failure reports.
+const diagnosticCapLines = 50
 
 // streamState belongs to a single go test invocation. Outputs from
 // different packages can interleave.
 type streamState struct {
+	// TestMain writes to package output. Keep a bounded tail per package
+	// until we know whether it failed without an individual test failure.
+	packageLogs map[string][]string
+	failedTests map[string]bool
+
 	// Go may emit a timeout panic and fail only the package. Keep the
 	// diagnostic until the package fails, so passing tests that happen to
 	// print similar text are not incorrectly marked as failures.
@@ -346,14 +356,14 @@ type streamState struct {
 }
 
 // recordBuildOutput appends a compiler diagnostic line for the package
-// building, keeping at most the last buildDiagCapLines.
+// building, keeping at most the last diagnosticCapLines.
 func (s *streamState) recordBuildOutput(importPath, line string) {
 	if s.buildDiag == nil {
 		s.buildDiag = map[string][]string{}
 	}
 	lines := append(s.buildDiag[importPath], line)
-	if len(lines) > buildDiagCapLines {
-		lines = lines[len(lines)-buildDiagCapLines:]
+	if len(lines) > diagnosticCapLines {
+		lines = lines[len(lines)-diagnosticCapLines:]
 	}
 	s.buildDiag[importPath] = lines
 }
@@ -368,14 +378,31 @@ func (s *streamState) flushBuildDiag(importPath string) []string {
 	return lines
 }
 
-// Test events drive the tree. At package level only build diagnostics
-// and timeouts are surfaced, leaving ordinary Go summaries out of the log.
+// A package can exit before m.Run or fail in teardown after all tests passed.
+func (s *streamState) packageFailure(pkg string) []Event {
+	lines := s.packageLogs[pkg]
+	events := make([]Event, 0, len(lines)+1)
+	reason := "package exited without a failing test"
+	for _, line := range lines {
+		events = append(events, Event{Kind: EventOutput, Pkg: pkg, Line: line})
+		text := strings.TrimSpace(line)
+		if text != "" && text != "PASS" && text != "FAIL" && !strings.HasPrefix(text, "FAIL\t") &&
+			!strings.HasPrefix(text, "exit status ") {
+			reason = text
+		}
+	}
+	return append(events, Event{Kind: EventRunError, Pkg: pkg, Err: errors.New(reason)})
+}
+
 func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 	switch t2j.Action {
 	case "run":
 		return []Event{{Kind: EventTestStarted, Pkg: t2j.Package, Test: t2j.Test}}
 	case "pass", "fail", "skip":
 		if t2j.Test == "" {
+			defer delete(s.packageLogs, t2j.Package)
+			defer delete(s.failedTests, t2j.Package)
+			defer delete(s.timeouts, t2j.Package)
 			if timeout, ok := s.timeouts[t2j.Package]; ok && t2j.Action == "fail" {
 				var evs []Event
 				where := t2j.Package
@@ -384,7 +411,11 @@ func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 					evs = append(evs, Event{Kind: EventTestFailed, Pkg: t2j.Package, Test: timeout.Test})
 				}
 				reason := strings.TrimPrefix(timeout.Line, "panic: ")
-				return append(evs, Event{Kind: EventRunError, Err: fmt.Errorf("%s (%s)", reason, where)})
+				ev := Event{Kind: EventRunError, Err: fmt.Errorf("%s (%s)", reason, where)}
+				if timeout.Test == "" {
+					ev.Pkg = t2j.Package
+				}
+				return append(evs, ev)
 			}
 			if t2j.FailedBuild != "" {
 				// The failing package's build failed. Its compiler
@@ -399,8 +430,11 @@ func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 				for _, line := range diag {
 					evs = append(evs, Event{Kind: EventOutput, Pkg: t2j.Package, Line: line})
 				}
-				evs = append(evs, Event{Kind: EventRunError, Err: fmt.Errorf("run: build failed: %s", t2j.Package)})
+				evs = append(evs, Event{Kind: EventRunError, Pkg: t2j.Package, Err: fmt.Errorf("build failed: %s", t2j.FailedBuild)})
 				return evs
+			}
+			if t2j.Action == "fail" && !s.failedTests[t2j.Package] {
+				return s.packageFailure(t2j.Package)
 			}
 			return nil
 		}
@@ -410,6 +444,10 @@ func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 			kind = EventTestPassed
 		case "fail":
 			kind = EventTestFailed
+			if s.failedTests == nil {
+				s.failedTests = make(map[string]bool)
+			}
+			s.failedTests[t2j.Package] = true
 		case "skip":
 			kind = EventTestSkipped
 		}
@@ -444,6 +482,11 @@ func (s *streamState) translateEvent(t2j *test2jsonEvent) []Event {
 			evs = append(evs, Event{Kind: EventOutput, Pkg: t2j.Package, Line: line})
 			return evs
 		}
+		if s.packageLogs == nil {
+			s.packageLogs = make(map[string][]string)
+		}
+		lines := append(s.packageLogs[t2j.Package], line)
+		s.packageLogs[t2j.Package] = lines[max(0, len(lines)-diagnosticCapLines):]
 		return nil
 	case "build-output":
 		// Compiler diagnostics arrive as "build-output" events BEFORE the

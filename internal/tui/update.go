@@ -114,6 +114,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// a validation error would wipe the previous run's output for a run
 		// that never started.
 		m.out.Reset()
+		m.packageFailures = nil
 		m.preparingSince = time.Now()
 
 	case preparationTickMsg:
@@ -340,6 +341,11 @@ func (m *Model) markRunning(n *tree.Node) {
 	}
 	if n.Kind == tree.KindTest || n.Kind == tree.KindSubtest {
 		n.Status = tree.StatusRunning
+		if pkg := m.tree.Find(n.PkgPath); pkg != nil {
+			pkg.PackageError = nil
+		}
+	} else {
+		n.ForEachPackage(func(pkg *tree.Node) { pkg.PackageError = nil })
 	}
 	tree.ForEachTest(n, func(test *tree.Node) { test.Status = tree.StatusRunning })
 }
@@ -355,20 +361,28 @@ func (m *Model) applyEvent(ev runner.Event) {
 		return
 	}
 	switch ev.Kind {
+	case runner.EventPackageStarted:
+		m.preparingSince = time.Now()
 	case runner.EventOutput:
 		m.out.Append(ev.Line)
 	case runner.EventRunError:
-		// One surface: the status bar shows the error via m.err. Appending the
-		// same text to the output buffer too would print it twice.
-		if ev.Err != nil {
+		if ev.Err != nil && ev.Pkg != "" {
+			m.preparingSince = time.Time{}
+			pkg := m.tree.FailPackage(ev.Pkg, ev.Err)
+			m.packageFailures = append(m.packageFailures, pkg)
+		} else if ev.Err != nil {
 			m.err = ev.Err
 		}
 	case runner.EventRunFinished:
 		m.preparingSince = time.Time{}
+		// Keep setup failures visible even if later packages produced many logs.
+		for _, pkg := range m.packageFailures {
+			m.out.Append(fmt.Sprintf("FAIL %s: %s", pkg.PkgPath, pkg.PackageError))
+		}
 		// A package can exit before every selected test starts. Keep
 		// terminal results, but never show running nodes in an idle tree.
 		m.tree.ResetToNotRun()
-		if ev.ExitErr != nil && m.err == nil && !m.userCanceled {
+		if ev.ExitErr != nil && m.err == nil && len(m.packageFailures) == 0 && !m.userCanceled {
 			m.err = fmt.Errorf("go test: %w", ev.ExitErr)
 		}
 		m.state = stateIdle

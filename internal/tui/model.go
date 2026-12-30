@@ -68,6 +68,9 @@ type Model struct {
 	// statuses delivered by an accepted run.
 	runAccepted bool
 
+	// packageFailures is kept in run order for the final log summary.
+	packageFailures []*tree.Node
+
 	// err is the last update-level error (discovery failure, run validation
 	// error), shown in the status bar.
 	err error

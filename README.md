@@ -102,15 +102,17 @@ go-test-explorer -dir ./my-service -tags integration,reviewcases
 source files selected by `go list`. Opening the tree skips package initialization
 and `TestMain`. Untagged tests stay visible, and each run uses the selected tags.
 
-**Wait for setup.** The **PREPARING** spinner shows elapsed time while Go
-builds the test binary and runs setup, including any containers started by
-`TestMain`. The first test switches the status to **RUNNING**. You can press
-**Esc** during setup.
+**Run packages one at a time.** When your tag list includes `integration`,
+the explorer starts a separate `go test` process for each package. This gives
+each package its own Testcontainers cleanup session. If one package fails,
+the explorer continues with the next and reports the failure at the end.
+Other multi-package runs use `go test -p=1`. Tests within a package can
+still use `t.Parallel()`.
 
-**Run packages one at a time.** Folder and module runs use `go test -p=1`.
-Each package still runs its own `TestMain` and manages its own containers.
-Choose a single package to avoid starting the other packages’ environments.
-Tests inside a package can still use `t.Parallel()`.
+**Track setup time.** Each integration package starts in **PREPARING**.
+The timer includes compilation and any container startup in `TestMain`.
+The first test switches the status to **RUNNING**. Press **Esc** at any
+point to stop the current package and cancel the rest of the run.
 
 ## Controls
 
@@ -133,9 +135,9 @@ scrolling, then return to the bottom to follow new output.
 | `Ctrl+C` | Cancel a run or quit when idle |
 
 The tree shows `P` for passed, `F` for failed, `S` for skipped, and `R` for
-running. A blank status means the test has yet to run. The counters include
-both tests and subtests across the tree. Rerunning one branch keeps the other
-branches’ results and replaces the log pane with the latest run.
+running. A blank test row has no result yet. Test counters include tests and
+subtests across the tree. Rerunning one branch keeps the other branches’
+results. The log pane and package error count cover the latest run.
 
 ## Troubleshooting
 
@@ -163,6 +165,43 @@ compilation errors may first appear when you run a test.
 Go creates subtests as their parent runs. Run the parent once, then expand
 it to see the new nodes. Restart the explorer to rescan files after edits.
 The explorer has no watch mode or coverage display.
+
+</details>
+
+<details>
+<summary><strong>A package failed but the test counter shows zero failures</strong></summary>
+
+A package can fail during compilation, setup or teardown. In this example,
+one package failed in `TestMain` before its tests started. A test in the
+next package passed.
+
+```text
+IDLE  1 package error · passed 1 · failed 0 · skipped 0   see logs
+```
+
+The tree marks the failed package and its parent folders with **F**. Press
+**Tab** and scroll to the end of **LOGS** for the package names and error
+messages. Switch back to **TESTS**, select the affected package and press
+**Enter** to retry it on its own.
+
+</details>
+
+<details>
+<summary><strong>Testcontainers cannot start Ryuk</strong></summary>
+
+Ryuk removes Docker resources left behind by a test session. If the log
+mentions `create reaper` or a Ryuk startup timeout, check that Docker is
+running and can start the Ryuk image.
+
+If your project's test instructions explicitly disable Ryuk and the suite
+handles its own cleanup, you can apply that setting to one explorer session.
+
+```sh
+TESTCONTAINERS_RYUK_DISABLED=true go-test-explorer -tags integration
+```
+
+The explorer inherits this setting from your shell. With Ryuk disabled,
+interrupting a run can leave containers or networks behind.
 
 </details>
 
