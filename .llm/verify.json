@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "timeout_s": 900,
+  "fingerprint_exclude": [".llm", "docs/agentic", "docs/plans"],
+  "steps": [
+    {"name": "build", "cmd": "go build ./...", "blocking": true},
+    {"name": "vet", "cmd": "go vet ./..."},
+    {"name": "test", "cmd": "go test ./...", "timeout": 1800}
+  ]
+}
