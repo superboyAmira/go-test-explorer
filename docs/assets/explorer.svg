@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="456" viewBox="0 0 1080 456" role="img" aria-labelledby="title desc">
+  <title id="title">Go Test Explorer with the bundled example module</title>
+  <desc id="desc">The left pane shows nested tests, with TestFails selected. The right pane shows the end of the run and the failure at pkg2_test.go line 10. Seven tests passed, one failed and one was skipped.</desc>
+  <style>
+    text { font: 19px Menlo, Consolas, 'Liberation Mono', monospace; fill: #dce6f2 }
+    .dim { fill: #9aafc8 }
+    .pass { fill: #67e3b2 }
+    .fail { fill: #ff888a }
+    .skip { fill: #ffce79 }
+    .key { fill: #74dafa; font-weight: bold }
+    .small { font-size: 17px }
+  </style>
+  <rect width="1080" height="456" rx="18" fill="#101825"/>
+  <path fill="#182335" d="M18 0h1044q18 0 18 18v39H0V18Q0 0 18 0M0 397h1080v41q0 18-18 18H18Q0 456 0 438Z"/>
+  <circle cx="31" cy="29" r="7" fill="#ff888a"/>
+  <circle cx="55" cy="29" r="7" fill="#ffce79"/>
+  <circle cx="79" cy="29" r="7" fill="#67e3b2"/>
+  <text x="540" y="35" text-anchor="middle" class="small"><tspan class="key">❯</tspan> go-test-explorer <tspan class="dim">-dir ./internal/runner/testdata/fakemod</tspan></text>
+  <path stroke="#2b3b51" d="M0 57.5h1080M398 58v339M0 397.5h1080"/>
+  <rect x="18" y="316" width="362" height="29" rx="5" fill="#283d53"/>
+  <rect x="18" y="316" width="4" height="29" rx="2" fill="#74dafa"/>
+  <g xml:space="preserve">
+    <text x="30" y="94"><tspan class="dim">v </tspan><tspan class="pass">P</tspan> pkg1</text>
+    <text x="76" y="121"><tspan class="pass">P</tspan> TestPasses</text>
+    <text x="76" y="148"><tspan class="skip">S</tspan> TestSkipped</text>
+    <text x="53" y="175"><tspan class="dim">v </tspan><tspan class="pass">P</tspan> TestWithSubtests</text>
+    <text x="99" y="202"><tspan class="pass">P</tspan> first</text>
+    <text x="76" y="229"><tspan class="dim">v </tspan><tspan class="pass">P</tspan> second</text>
+    <text x="99" y="256"><tspan class="dim">v </tspan><tspan class="pass">P</tspan> a</text>
+    <text x="145" y="283"><tspan class="pass">P</tspan> b</text>
+    <text x="30" y="310"><tspan class="dim">v </tspan><tspan class="fail">F</tspan> pkg2</text>
+    <text x="76" y="337" font-weight="bold"><tspan class="fail">F</tspan> TestFails</text>
+    <text x="76" y="364"><tspan class="pass">P</tspan> TestSleeps</text>
+    <text x="426" y="94"><tspan class="pass">--- PASS:</tspan> TestWithSubtests (0.00s)</text>
+    <text x="426" y="121">    <tspan class="pass">--- PASS:</tspan> TestWithSubtests/first (0.00s)</text>
+    <text x="426" y="148">    <tspan class="pass">--- PASS:</tspan> TestWithSubtests/second (0.00s)</text>
+    <text x="426" y="175"><tspan class="dim">=== RUN   </tspan>TestSkipped</text>
+    <text x="426" y="202" class="dim">    pkg1_test.go:21: skipped on purpose</text>
+    <text x="426" y="229"><tspan class="skip">--- SKIP:</tspan> TestSkipped (0.00s)</text>
+    <text x="426" y="256"><tspan class="dim">=== RUN   </tspan>TestFails</text>
+    <text x="426" y="283" class="fail">    pkg2_test.go:10: boom</text>
+    <text x="426" y="310"><tspan class="fail">--- FAIL:</tspan> TestFails (0.00s)</text>
+    <text x="426" y="337"><tspan class="dim">=== RUN   </tspan>TestSleeps</text>
+    <text x="426" y="364"><tspan class="pass">--- PASS:</tspan> TestSleeps (2.00s)</text>
+    <text x="30" y="433" class="small"><tspan class="key">IDLE</tspan>   <tspan class="pass">passed 7</tspan> · <tspan class="fail">failed 1</tspan> · <tspan class="skip">skipped 1</tspan></text>
+    <text x="1050" y="433" class="small dim" text-anchor="end"><tspan class="key">↑↓</tspan> move   <tspan class="key">space</tspan> expand   <tspan class="key">enter</tspan> run   <tspan class="key">tab</tspan> focus   <tspan class="key">r</tspan> all</text>
+  </g>
+</svg>
